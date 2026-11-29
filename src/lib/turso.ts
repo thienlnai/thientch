@@ -758,6 +758,7 @@ export async function initTursoSchema(client: Client = turso, force = false): Pr
     `CREATE INDEX IF NOT EXISTS idx_exams_status ON exams(status);`,
     `CREATE INDEX IF NOT EXISTS idx_exams_creatorId ON exams(creatorId);`,
     `CREATE INDEX IF NOT EXISTS idx_exams_createdAt ON exams(createdAt);`,
+    `CREATE INDEX IF NOT EXISTS idx_exams_updatedAt ON exams(updatedAt);`,
     `CREATE INDEX IF NOT EXISTS idx_exams_subject_grade ON exams(subject, grade);`,
     `CREATE INDEX IF NOT EXISTS idx_exams_isPractice ON exams(isPracticeTest);`,
     `CREATE INDEX IF NOT EXISTS idx_exam_questions_examId ON exam_questions(examId);`,
@@ -849,6 +850,11 @@ export async function testConnection(): Promise<boolean> {
     await turso.execute('SELECT 1');
     console.log('[Turso] Đã kết nối Turso Database thành công.');
     turso.execute(`ALTER TABLE users ADD COLUMN schoolIds TEXT DEFAULT '[]'`).catch(() => {});
+    turso.execute(`ALTER TABLE exams ADD COLUMN requiredPassCount INTEGER DEFAULT 1`).catch(() => {});
+    turso.execute(`ALTER TABLE exams ADD COLUMN targetGrades TEXT DEFAULT '[]'`).catch(() => {});
+    turso.execute(`ALTER TABLE exams ADD COLUMN questionIds TEXT DEFAULT '[]'`).catch(() => {});
+    turso.execute(`ALTER TABLE exams ADD COLUMN totalQuestions INTEGER DEFAULT 0`).catch(() => {});
+    turso.execute(`CREATE INDEX IF NOT EXISTS idx_exams_updatedAt ON exams(updatedAt)`).catch(() => {});
     // Tự động dọn dẹp triệt để các bản nháp thi (draft) cũ còn sót lại trong submissions
     turso.execute(`DELETE FROM submissions WHERE id LIKE 'draft_%' OR examTitle = 'Bản nháp thi'`).catch(() => {});
     return true;

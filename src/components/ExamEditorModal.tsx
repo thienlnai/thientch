@@ -208,29 +208,35 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   const [showSettings, setShowSettings] = useState<boolean>(!initialExam);
 
   // Questions List
-  const [questions, setQuestions] = useState<ExamQuestion[]>(
-    initialExam?.questions && initialExam.questions.length > 0
-      ? initialExam.questions
-      : [
-          {
-            id: `q_${Date.now()}_1`,
-            type: 'single_choice',
-            title: 'Trong hệ thống máy tính, bộ nhớ nào sau đây mất dữ liệu khi ngắt nguồn điện?',
-            mediaType: 'none',
-            explanation: 'RAM (Random Access Memory) là bộ nhớ khả biến, dữ liệu sẽ bị xóa sạch khi mất nguồn điện.',
-            options: [
-              { id: 'opt_1', text: 'ROM (Read Only Memory)' },
-              { id: 'opt_2', text: 'RAM (Random Access Memory)' },
-              { id: 'opt_3', text: 'Ổ đĩa cứng HDD' },
-              { id: 'opt_4', text: 'Ổ đĩa thể rắn SSD' },
-            ],
-            correctOptionId: 'opt_2',
-          },
-        ]
-  );
+  const [questions, setQuestions] = useState<ExamQuestion[]>(() => {
+    if (initialExam?.questions && initialExam.questions.length > 0) {
+      return initialExam.questions;
+    }
+    if (initialExam?.id) {
+      // Đang chỉnh sửa đề thi đã có: tuyệt đối không ghi đè bằng 1 câu hỏi mẫu khi câu hỏi chưa kịp tải về
+      return [];
+    }
+    return [
+      {
+        id: `q_${Date.now()}_1`,
+        type: 'single_choice',
+        title: 'Trong hệ thống máy tính, bộ nhớ nào sau đây mất dữ liệu khi ngắt nguồn điện?',
+        mediaType: 'none',
+        explanation: 'RAM (Random Access Memory) là bộ nhớ khả biến, dữ liệu sẽ bị xóa sạch khi mất nguồn điện.',
+        options: [
+          { id: 'opt_1', text: 'ROM (Read Only Memory)' },
+          { id: 'opt_2', text: 'RAM (Random Access Memory)' },
+          { id: 'opt_3', text: 'Ổ đĩa cứng HDD' },
+          { id: 'opt_4', text: 'Ổ đĩa thể rắn SSD' },
+        ],
+        correctOptionId: 'opt_2',
+      },
+    ];
+  });
 
   // Tự động nạp câu hỏi từ CSDL Turso nếu mở đề thi ở máy khác mà chưa có câu hỏi
   const [isLoadingQuestionsFromTurso, setIsLoadingQuestionsFromTurso] = useState<boolean>(false);
+  const [questionsLoadError, setQuestionsLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialExam?.id) {
@@ -238,17 +244,24 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
       if (!hasQuestions) {
         let isMounted = true;
         setIsLoadingQuestionsFromTurso(true);
+        setQuestionsLoadError(null);
         getExamWithQuestions(initialExam.id, true)
           .then((fullExam) => {
-            if (isMounted && fullExam && Array.isArray(fullExam.questions) && fullExam.questions.length > 0) {
+            if (!isMounted) return;
+            if (fullExam && Array.isArray(fullExam.questions) && fullExam.questions.length > 0) {
               setQuestions(fullExam.questions);
               if (fullExam.totalScore) setTotalScore(fullExam.totalScore);
               if (fullExam.passingScore) setPassingScore(fullExam.passingScore);
               if (fullExam.requiredPassCount) setRequiredPassCount(fullExam.requiredPassCount);
+            } else {
+              setQuestionsLoadError('Chưa tải được danh sách câu hỏi gốc của đề thi. Vui lòng thử tải lại hoặc kiểm tra kết nối trước khi lưu.');
             }
           })
           .catch((err) => {
             console.warn('[ExamEditorModal] Lỗi nạp câu hỏi từ Turso:', err);
+            if (isMounted) {
+              setQuestionsLoadError('Không thể kết nối để tải câu hỏi gốc của đề thi từ máy chủ.');
+            }
           })
           .finally(() => {
             if (isMounted) setIsLoadingQuestionsFromTurso(false);
@@ -279,12 +292,19 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isBankModalOpen, setIsBankModalOpen] = useState(false);
 
-  // Xử lý chọn câu hỏi từ Ngân hàng câu hỏi
+  // Xử lý chọn câu hỏi từ Ngân hàng câu hỏi (tạo ID mới để không xung đột & không chiếm dòng của đề gốc)
   const handleSelectFromBank = (newQuestions: ExamQuestion[]) => {
     if (!newQuestions || newQuestions.length === 0) return;
     const currentCount = questions.length;
-    const existingIds = new Set(questions.map((q) => q.id));
-    const toAdd = newQuestions.filter((q) => !existingIds.has(q.id));
+    const existingTitles = new Set(questions.map((q) => (q.title || '').trim()));
+    const baseTs = Date.now();
+    const toAdd = newQuestions
+      .filter((q) => !existingTitles.has((q.title || '').trim()))
+      .map((q, idx) => ({
+        ...JSON.parse(JSON.stringify(q)),
+        id: `q_${baseTs}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        examId: initialExam?.id,
+      }));
     if (toAdd.length === 0) return;
     setQuestions((prev) => [...prev, ...toAdd]);
     setTimeout(() => scrollToQuestion(currentCount), 150);
@@ -573,6 +593,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
 
   const handleSubmit = async () => {
     setErrorMsg(null);
+    if (isLoadingQuestionsFromTurso) {
+      setErrorMsg('Đang tải danh sách câu hỏi gốc từ máy chủ, vui lòng chờ hoàn tất trước khi lưu!');
+      return;
+    }
     if (!title.trim()) {
       setErrorMsg('Vui lòng nhập tên đề thi!');
       setShowSettings(true);
@@ -602,7 +626,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
       return;
     }
     if (questions.length === 0) {
-      setErrorMsg('Đề thi phải có ít nhất 1 câu hỏi!');
+      setErrorMsg('Đề thi phải có ít nhất 1 câu hỏi! Không thể lưu đề thi trống câu hỏi.');
       return;
     }
 
@@ -653,11 +677,12 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
 
       await onSave({
         title: title.trim(),
+        description: initialExam?.description,
         subject: subject.trim() || 'IC3 GS6 Spark Level 1',
         grade: finalGradeDisplay,
         targetGrades: targetGrades,
-        creatorId: teacherId,
-        creatorName: teacherName,
+        creatorId: initialExam?.creatorId || teacherId,
+        creatorName: initialExam?.creatorName || teacherName,
         classIds,
         durationMinutes: Number(durationMinutes) || 45,
         totalScore: Number(totalScore) || 1000,
@@ -782,15 +807,21 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={isSubmitting || isCompressingImage}
+            disabled={isSubmitting || isCompressingImage || isLoadingQuestionsFromTurso}
             className="px-3 sm:px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg flex items-center gap-1 sm:gap-1.5 cursor-pointer transition-all disabled:opacity-50 active:scale-95"
           >
-            {isSubmitting ? (
+            {isSubmitting || isLoadingQuestionsFromTurso ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <Check className="w-4 h-4" />
             )}
-            <span className="hidden sm:inline">{isSubmitting ? 'Đang lưu đa bảng...' : 'Lưu Đề Thi'}</span>
+            <span className="hidden sm:inline">
+              {isLoadingQuestionsFromTurso
+                ? 'Đang tải câu hỏi...'
+                : isSubmitting
+                ? 'Đang lưu đa bảng...'
+                : 'Lưu Đề Thi'}
+            </span>
             <span className="sm:hidden">{isSubmitting ? 'Lưu...' : 'Lưu'}</span>
           </button>
 
@@ -806,7 +837,43 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         </div>
       </header>
 
-      {/* ERROR ALERT NOTIFICATION */}
+      {/* LOADING / ERROR ALERT NOTIFICATION */}
+      {isLoadingQuestionsFromTurso && (
+        <div className="px-6 py-2.5 bg-indigo-600 text-white text-xs font-bold flex items-center gap-2 shadow-md shrink-0">
+          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          <span>Đang tải đầy đủ danh sách câu hỏi gốc của đề thi từ máy chủ...</span>
+        </div>
+      )}
+      {questionsLoadError && !isLoadingQuestionsFromTurso && (
+        <div className="px-6 py-2.5 bg-amber-600 text-white text-xs font-bold flex items-center justify-between shadow-md shrink-0">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{questionsLoadError}</span>
+          </div>
+          {initialExam?.id && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsLoadingQuestionsFromTurso(true);
+                setQuestionsLoadError(null);
+                getExamWithQuestions(initialExam.id, true)
+                  .then((fullExam) => {
+                    if (fullExam?.questions?.length) {
+                      setQuestions(fullExam.questions);
+                    } else {
+                      setQuestionsLoadError('Chưa tìm thấy câu hỏi cho đề thi này trên máy chủ.');
+                    }
+                  })
+                  .catch(() => setQuestionsLoadError('Lỗi kết nối máy chủ khi tải lại câu hỏi.'))
+                  .finally(() => setIsLoadingQuestionsFromTurso(false));
+              }}
+              className="px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-xs font-bold cursor-pointer"
+            >
+              Tải lại câu hỏi
+            </button>
+          )}
+        </div>
+      )}
       {errorMsg && (
         <div className="px-6 py-2.5 bg-red-600 text-white text-xs font-bold flex items-center justify-between shadow-md shrink-0 animate-in slide-in-from-top">
           <div className="flex items-center gap-2">

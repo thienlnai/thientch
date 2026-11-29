@@ -64,7 +64,7 @@ interface ExamTakingModalProps {
 }
 
 export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
-  exam,
+  exam: initialExamProp,
   currentUser,
   isTeacherTesting = false,
   onClose,
@@ -73,6 +73,12 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   attemptNumber = 1,
   previousPassedCount = 0,
 }) => {
+  const [exam, setExam] = useState<Exam>(initialExamProp);
+  const examRef = useRef<Exam>(exam);
+  examRef.current = exam;
+  const [liveUpdateNotice, setLiveUpdateNotice] = useState<string | null>(null);
+  const [timerSessionId, setTimerSessionId] = useState<number>(1);
+
   // Khóa lưu tạm localStorage duy nhất cho mỗi học sinh và mỗi đề thi (Offline-First)
   const draftStorageKey = `thientch_exam_draft_${exam.id}_${currentUser.id}`;
 
@@ -156,27 +162,40 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   };
 
   const handleRetakeExam = () => {
+    const activeExam = examRef.current;
+    isFinishedRef.current = false;
+    isSubmittingRef.current = false;
+    setIsSubmitting(false);
+    setSubmitErrorMessage(null);
+    setShowConfirmSubmit(false);
+    setShowIncompleteModal(false);
     setIsReviewingInline(false);
     setSubmissionResult(null);
     setAnswers({});
+    answersRef.current = {};
+    lastSyncedAnswersHashRef.current = '{}';
     setFlaggedQuestions([]);
     setCurrentIndex(0);
     startTimeRef.current = Date.now();
-    setTimeRemaining(exam.durationMinutes * 60);
+    const fullSeconds = Math.max(1, (Number(activeExam.durationMinutes) || 45) * 60);
+    setTimeRemaining(fullSeconds);
+    timeRemainingRef.current = fullSeconds;
     setViolationCount(0);
     setViolationLogs([]);
+    setShowViolationWarning(false);
     // Khi đề thi đã làm đạt rồi mà bấm vô làm lại, trả về số lần làm đạt là 0 để học sinh làm lại đúng số lần đạt do GV yêu cầu
-    if (passedAttemptsCount >= targetPassCount) {
+    if (passedAttemptsCountRef.current >= targetPassCount) {
       setPassedAttemptsCount(0);
     }
-    setShuffledQuestions(
-      shuffleExamQuestionsAndOptions(
-        exam.questions,
-        exam.isPracticeTest,
-        exam.practiceRandomCount
-      )
+    const nextShuffled = shuffleExamQuestionsAndOptions(
+      activeExam.questions,
+      activeExam.isPracticeTest,
+      activeExam.practiceRandomCount
     );
+    setShuffledQuestions(nextShuffled);
+    shuffledQuestionsRef.current = nextShuffled;
     setAttemptNumberState((prev) => prev + 1);
+    setTimerSessionId((prev) => prev + 1);
     try {
       localStorage.removeItem(draftStorageKey);
     } catch {}
@@ -248,13 +267,21 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   timeRemainingRef.current = timeRemaining;
   const currentIndexRef = useRef<number>(currentIndex);
   currentIndexRef.current = currentIndex;
+  const shuffledQuestionsRef = useRef<ExamQuestion[]>(shuffledQuestions);
+  shuffledQuestionsRef.current = shuffledQuestions;
+  const passedAttemptsCountRef = useRef<number>(passedAttemptsCount);
+  passedAttemptsCountRef.current = passedAttemptsCount;
+  const attemptNumberRef = useRef<number>(attemptNumberState);
+  attemptNumberRef.current = attemptNumberState;
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef<boolean>(false);
   const [showConfirmSubmit, setShowConfirmSubmit] = useState(false);
   const [showIncompleteModal, setShowIncompleteModal] = useState(false);
   const [showMobilePalette, setShowMobilePalette] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [submissionResult, setSubmissionResult] = useState<ExamSubmission | null>(null);
+  const handlePerformSubmissionRef = useRef<(reasonMsg?: string) => Promise<void> | void>(() => {});
 
   // Kích hoạt pháo hoa chúc mừng ngay khi đạt yêu cầu số lần làm bài (Requirement 2.b)
   useEffect(() => {
@@ -265,7 +292,11 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
 
   // Anti-cheat monitoring state
   const [violationCount, setViolationCount] = useState(0);
+  const violationCountRef = useRef<number>(0);
+  violationCountRef.current = violationCount;
   const [violationLogs, setViolationLogs] = useState<Array<{ id: string; time: string; type: string; label: string }>>([]);
+  const violationLogsRef = useRef<Array<{ id: string; time: string; type: string; label: string }>>([]);
+  violationLogsRef.current = violationLogs;
   const [showViolationWarning, setShowViolationWarning] = useState(false);
   const [currentViolationReason, setCurrentViolationReason] = useState<string>('');
   const lastViolationTimeRef = useRef<number>(0);
@@ -673,30 +704,171 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
     };
   }, [isTeacherTesting]);
 
-  // ================= 2. ĐẾM NGƯỢC THỜI GIAN LÀM BÀI =================
+  // ================= 2. ĐẾM NGƯỢC THỜI GIAN LÀM BÀI (CHỐNG ĐỨNG HÌNH KHI LÀM LẠI / REFRESH) =================
   useEffect(() => {
-    // Giáo viên làm thử: KHÔNG TÍNH THỜI GIAN LÀM BÀI
-    if (isTeacherTesting || isFinishedRef.current) return;
+    // Giáo viên làm thử hoặc đã nộp bài: không chạy đồng hồ
+    if (isTeacherTesting || submissionResult) return;
+    isFinishedRef.current = false;
+
+    let lastTickMs = Date.now();
+    let ticksSinceDraftSave = 0;
 
     const timer = setInterval(() => {
+      if (isFinishedRef.current) return;
+      const nowMs = Date.now();
+      const elapsedSec = Math.max(1, Math.floor((nowMs - lastTickMs) / 1000));
+      lastTickMs += elapsedSec * 1000;
+      ticksSinceDraftSave += elapsedSec;
+
       setTimeRemaining((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          handleTimeExpired();
-          return 0;
-        }
-        return prev - 1;
+        if (prev <= 0) return 0;
+        const next = Math.max(0, prev - elapsedSec);
+        timeRemainingRef.current = next;
+        return next;
       });
+
+      // Lưu thời gian còn lại vào localStorage mỗi 5 giây (0 network request) để F5/refresh vẫn giữ đúng giờ
+      if (ticksSinceDraftSave >= 5) {
+        ticksSinceDraftSave = 0;
+        saveDraftToLocalStorage(answersRef.current);
+      }
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isTeacherTesting]);
+  }, [isTeacherTesting, timerSessionId, Boolean(submissionResult)]);
 
-  const handleTimeExpired = () => {
-    if (isFinishedRef.current) return;
-    isFinishedRef.current = true;
-    handlePerformSubmission('Hết giờ làm bài! Hệ thống tự động thu bài thi.');
-  };
+  // Tự động nộp bài thi ngay lập tức khi đồng hồ về 00:00
+  useEffect(() => {
+    if (!isTeacherTesting && !submissionResult && !isFinishedRef.current && timeRemaining <= 0) {
+      isFinishedRef.current = true;
+      handlePerformSubmissionRef.current('Hết giờ làm bài! Hệ thống tự động thu bài thi.');
+    }
+  }, [timeRemaining, isTeacherTesting, Boolean(submissionResult)]);
+
+  // ================= 2b. ĐỒNG BỘ TỨC THÌ KHI GIÁO VIÊN SỬA ĐỀ THI TRONG LÚC HỌC SINH ĐANG LÀM =================
+  useEffect(() => {
+    if (!initialExamProp || initialExamProp.id !== exam.id) return;
+    if (isExitedRef.current || submissionResult) return;
+
+    const versionChanged =
+      initialExamProp.updatedAt !== exam.updatedAt ||
+      initialExamProp.title !== exam.title ||
+      initialExamProp.durationMinutes !== exam.durationMinutes ||
+      initialExamProp.passingScore !== exam.passingScore ||
+      initialExamProp.totalScore !== exam.totalScore ||
+      (initialExamProp.questions?.length || 0) !== (exam.questions?.length || 0);
+
+    if (!versionChanged) return;
+
+    const oldDurationSec = (Number(exam.durationMinutes) || 45) * 60;
+    const newDurationSec = (Number(initialExamProp.durationMinutes) || 45) * 60;
+    const deltaDurationSec = newDurationSec - oldDurationSec;
+
+    const incomingQuestions =
+      Array.isArray(initialExamProp.questions) && initialExamProp.questions.length > 0
+        ? initialExamProp.questions
+        : null;
+
+    if (incomingQuestions) {
+      const incomingById = new Map<string, ExamQuestion>(
+        incomingQuestions.map((q) => [q.id, q])
+      );
+
+      setShuffledQuestions((prevShuffled) => {
+        const mergedExisting: ExamQuestion[] = [];
+        const seenIds = new Set<string>();
+
+        for (const oldQ of prevShuffled) {
+          const updatedQ = incomingById.get(oldQ.id);
+          if (!updatedQ) continue; // Câu hỏi đã bị giáo viên xóa
+          seenIds.add(oldQ.id);
+
+          if (oldQ.type === updatedQ.type) {
+            let nextOptions = updatedQ.options;
+            if (oldQ.options && updatedQ.options) {
+              const updatedOptMap = new Map(updatedQ.options.map((o) => [o.id, o]));
+              const preservedOpts = oldQ.options
+                .map((o) => updatedOptMap.get(o.id))
+                .filter(Boolean) as NonNullable<ExamQuestion['options']>;
+              const preservedIds = new Set(preservedOpts.map((o) => o.id));
+              const addedOpts = updatedQ.options.filter((o) => !preservedIds.has(o.id));
+              nextOptions = [...preservedOpts, ...addedOpts];
+            }
+            mergedExisting.push({
+              ...updatedQ,
+              options: nextOptions,
+            });
+          } else {
+            mergedExisting.push(updatedQ);
+          }
+        }
+
+        const brandNewRaw = incomingQuestions.filter((q) => !seenIds.has(q.id));
+        const brandNewShuffled =
+          brandNewRaw.length > 0 ? shuffleExamQuestionsAndOptions(brandNewRaw, false, 0) : [];
+
+        const targetCount =
+          initialExamProp.isPracticeTest && initialExamProp.practiceRandomCount
+            ? Math.min(initialExamProp.practiceRandomCount, incomingQuestions.length)
+            : incomingQuestions.length;
+
+        const appendedNew = initialExamProp.isPracticeTest
+          ? brandNewShuffled.slice(0, Math.max(0, targetCount - mergedExisting.length))
+          : brandNewShuffled;
+
+        const finalQuestions = [...mergedExisting, ...appendedNew];
+        shuffledQuestionsRef.current = finalQuestions;
+
+        setAnswers((prevAns) => {
+          const finalMap = new Map(finalQuestions.map((q) => [q.id, q]));
+          const cleaned: Record<string, any> = {};
+          Object.keys(prevAns).forEach((qId) => {
+            const targetQ = finalMap.get(qId);
+            if (!targetQ) return;
+            const prevQ = prevShuffled.find((pq) => pq.id === qId);
+            if (prevQ && prevQ.type !== targetQ.type) return;
+            cleaned[qId] = prevAns[qId];
+          });
+          answersRef.current = cleaned;
+          try {
+            localStorage.setItem(
+              draftStorageKey,
+              JSON.stringify({
+                examId: initialExamProp.id,
+                studentId: currentUser.id,
+                answers: cleaned,
+                shuffledQuestions: finalQuestions,
+                timeRemaining: timeRemainingRef.current,
+                currentIndex: Math.min(currentIndexRef.current, Math.max(0, finalQuestions.length - 1)),
+                flaggedQuestions,
+                updatedAt: Date.now(),
+              })
+            );
+          } catch {}
+          return cleaned;
+        });
+
+        setCurrentIndex((prevIdx) => Math.min(prevIdx, Math.max(0, finalQuestions.length - 1)));
+        return finalQuestions;
+      });
+    }
+
+    if (deltaDurationSec !== 0) {
+      setTimeRemaining((prev) => {
+        const adjusted = Math.max(10, prev + deltaDurationSec);
+        timeRemainingRef.current = adjusted;
+        return adjusted;
+      });
+    }
+
+    setExam(initialExamProp);
+    examRef.current = initialExamProp;
+    setLiveUpdateNotice(
+      'Đề thi vừa được giáo viên cập nhật nội dung mới. Các câu bạn đã làm vẫn được giữ nguyên!'
+    );
+    const noticeTimer = setTimeout(() => setLiveUpdateNotice(null), 7000);
+    return () => clearTimeout(noticeTimer);
+  }, [initialExamProp]);
 
   // ================= 3. LƯU CÂU TRẢ LỜI CHO TỪNG DẠNG CÂU HỎI (OFFLINE-FIRST) =================
   // Không gọi API server mỗi khi học sinh click. Lưu ngay lập tức vào state & localStorage để bảo vệ bài thi.
@@ -705,10 +877,10 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
       localStorage.setItem(
         draftStorageKey,
         JSON.stringify({
-          examId: exam.id,
+          examId: examRef.current.id,
           studentId: currentUser.id,
           answers: updatedAnswers,
-          shuffledQuestions,
+          shuffledQuestions: shuffledQuestionsRef.current,
           timeRemaining: timeRemainingRef.current,
           currentIndex: currentIndexRef.current,
           flaggedQuestions,
@@ -739,9 +911,10 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   // Đồng bộ ngầm (Auto-save) sau mỗi 60 giây - CHỈ gửi server nếu có câu trả lời mới (Dirty check)
   // Tuyệt đối không gửi request định kỳ nếu học sinh không thay đổi câu trả lời hoặc chỉ để đồng bộ giờ!
   useEffect(() => {
-    if (isTeacherTesting || isFinishedRef.current) return;
+    if (isTeacherTesting || submissionResult || isFinishedRef.current) return;
 
     const autoSaveInterval = setInterval(async () => {
+      if (isFinishedRef.current) return;
       // 1. Luôn lưu ngay tức khắc vào localStorage an toàn trên máy học sinh (0 network request)
       saveDraftToLocalStorage(answersRef.current);
 
@@ -753,12 +926,13 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
 
       try {
         setSaveStatus('saving');
+        const activeExam = examRef.current;
         const isStudentUser = 'studentCode' in currentUser;
         const studentCode = isStudentUser ? (currentUser as Student).studentCode : 'GV-TEST';
-        const classId = isStudentUser ? (currentUser as Student).classId : exam.classIds[0] || 'CLASS_TEST';
+        const classId = isStudentUser ? (currentUser as Student).classId : activeExam.classIds[0] || 'CLASS_TEST';
         
         await autoSaveExamDraft({
-          examId: exam.id,
+          examId: activeExam.id,
           studentId: currentUser.id,
           studentName: currentUser.fullName || currentUser.username,
           studentCode,
@@ -777,7 +951,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
     }, 60000); // 60 giây và chỉ gửi khi answers bị thay đổi (Dirty check)
 
     return () => clearInterval(autoSaveInterval);
-  }, [exam.id, currentUser.id, isTeacherTesting]);
+  }, [exam.id, currentUser.id, isTeacherTesting, timerSessionId, Boolean(submissionResult)]);
 
   // b. Chọn nhiều đáp án: Giới hạn đúng số lượng đáp án đúng của GV
   const handleToggleMultipleChoice = (q: ExamQuestion, optionId: string) => {
@@ -888,14 +1062,32 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   };
 
   const handlePerformSubmission = async (reasonMsg?: string) => {
-    if (isSubmitting) return;
+    if (isSubmittingRef.current) return;
 
-    // YÊU CẦU: Không cho học sinh nộp bài nếu chưa làm tất cả các câu hỏi trong đề thi
-    if (!isTeacherTesting && !isAllAnswered && reasonMsg !== 'Hết giờ làm bài! Hệ thống tự động thu bài thi.') {
+    const activeExam = examRef.current;
+    const activeQuestions = shuffledQuestionsRef.current;
+    const activeAnswers = answersRef.current;
+    const activePassedCount = passedAttemptsCountRef.current;
+    const activeAttemptNumber = attemptNumberRef.current;
+    const activeViolationCount = violationCountRef.current;
+    const activeViolationLogs = violationLogsRef.current;
+    const isAutoTimeExpired = reasonMsg === 'Hết giờ làm bài! Hệ thống tự động thu bài thi.';
+
+    const allAnsweredNow = activeQuestions.every((q) => {
+      const ans = activeAnswers[q.id];
+      if (ans === undefined || ans === null) return false;
+      if (Array.isArray(ans)) return ans.length > 0;
+      if (typeof ans === 'object') return Object.keys(ans).length > 0;
+      return true;
+    });
+
+    // YÊU CẦU: Không cho học sinh nộp bài nếu chưa làm tất cả các câu hỏi trong đề thi (trừ khi hết giờ tự động thu bài)
+    if (!isTeacherTesting && !allAnsweredNow && !isAutoTimeExpired) {
       setShowIncompleteModal(true);
       return;
     }
 
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
     isFinishedRef.current = true;
 
@@ -909,59 +1101,67 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
     }
 
     const timeSpentSeconds = Math.round((Date.now() - startTimeRef.current) / 1000);
-    const scoreResult = calculateExamScore(shuffledQuestions, answers, exam.passingScore, exam.totalScore);
+    const scoreResult = calculateExamScore(
+      activeQuestions,
+      activeAnswers,
+      activeExam.passingScore,
+      activeExam.totalScore
+    );
 
-    // Cập nhật số lần làm đạt yêu cầu
-    const newPassedCount = scoreResult.isPassed ? passedAttemptsCount + 1 : passedAttemptsCount;
-    setPassedAttemptsCount(newPassedCount);
-
-    const targetPass = Math.max(1, exam.requiredPassCount || 1);
-    const metRequirement = isTeacherTesting || (newPassedCount >= targetPass);
-
-    if (metRequirement) {
-      setTimeout(() => triggerFireworks(), 350);
-    }
+    const newPassedCount = scoreResult.isPassed ? activePassedCount + 1 : activePassedCount;
+    const targetPass = Math.max(1, activeExam.requiredPassCount || 1);
+    const metRequirement = isTeacherTesting || newPassedCount >= targetPass;
 
     // Xác định thông tin thí sinh
     const isStudentUser = 'studentCode' in currentUser;
     const studentId = currentUser.id;
     const studentName = currentUser.fullName || currentUser.username;
     const studentCode = isStudentUser ? (currentUser as Student).studentCode : 'GV-TEST';
-    const classId = isStudentUser ? (currentUser as Student).classId : exam.classIds[0] || 'CLASS_TEST';
+    const classId = isStudentUser ? (currentUser as Student).classId : activeExam.classIds[0] || 'CLASS_TEST';
 
     const now = new Date();
     const dateKey = now.toISOString().split('T')[0]; // YYYY-MM-DD
 
     const submission: ExamSubmission = {
       id: `sub_${Date.now()}`,
-      examId: exam.id,
-      examTitle: exam.title,
+      examId: activeExam.id,
+      examTitle: activeExam.title,
       studentId,
       studentName,
       studentCode,
       classId,
       score: scoreResult.totalScore,
-      maxScore: scoreResult.maxScore || exam.totalScore || 1000,
+      maxScore: scoreResult.maxScore || activeExam.totalScore || 1000,
       isPassed: scoreResult.isPassed, // >= exam.passingScore
       submittedAt: now.toISOString(),
       dateKey,
       timeSpentSeconds,
-      attemptNumber: attemptNumberState,
-      isPractice: exam.isPracticeTest,
+      attemptNumber: activeAttemptNumber,
+      isPractice: activeExam.isPracticeTest,
       isTeacherTesting,
-      studentAnswers: answers,
+      studentAnswers: activeAnswers,
       questionResults: scoreResult.questionResults,
-      questionOrder: shuffledQuestions.map((q) => q.id),
-      questionsSnapshot: shuffledQuestions, // Giữ tạm trong bộ nhớ cho màn hình xem lại tức thì
-      violationCount,
-      violationLogs: violationLogs.length > 0 ? (violationLogs.length > 5 ? violationLogs.slice(-5) : violationLogs) : undefined,
+      questionOrder: activeQuestions.map((q) => q.id),
+      questionsSnapshot: activeQuestions, // Giữ tạm trong bộ nhớ cho màn hình xem lại tức thì
+      violationCount: activeViolationCount,
+      violationLogs:
+        activeViolationLogs.length > 0
+          ? activeViolationLogs.length > 5
+            ? activeViolationLogs.slice(-5)
+            : activeViolationLogs
+          : undefined,
     };
 
     try {
       setSubmitErrorMessage(null);
       // Gọi hàm nộp bài (được bọc trong transaction batch + retry tự động)
       await Promise.resolve(onSubmitSuccess(submission));
-      
+
+      setPassedAttemptsCount(newPassedCount);
+      if (metRequirement) {
+        setTimeout(() => triggerFireworks(), 350);
+      }
+
       // Xóa bản nháp trong localStorage sau khi bài đã được nộp thành công
       try {
         localStorage.removeItem(draftStorageKey);
@@ -983,12 +1183,18 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
       console.error('Lỗi nộp bài thi:', err);
       isFinishedRef.current = false;
       setSubmitErrorMessage(
-        err?.message || 'Không thể gửi bài thi lên máy chủ do mạng không ổn định hoặc timeout. Toàn bộ đáp án của bạn vẫn được bảo toàn an toàn 100% trên máy. Vui lòng bấm "Thử Gửi Lại".'
+        err?.message ||
+          'Không thể gửi bài thi lên máy chủ do mạng không ổn định hoặc timeout. Toàn bộ đáp án của bạn vẫn được bảo toàn an toàn 100% trên máy. Vui lòng bấm "Thử Gửi Lại".'
       );
+      if (isAutoTimeExpired) {
+        setShowConfirmSubmit(true);
+      }
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
+  handlePerformSubmissionRef.current = handlePerformSubmission;
 
   const formatTimer = (seconds: number) => {
     const m = Math.floor(seconds / 60);
@@ -1587,6 +1793,23 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
             className="text-emerald-700 hover:text-emerald-900 cursor-pointer font-bold px-2 py-0.5 rounded hover:bg-emerald-100"
           >
             Đã hiểu ✕
+          </button>
+        </div>
+      )}
+
+      {/* Dải thông báo cập nhật đề thi trực tiếp từ giáo viên */}
+      {liveUpdateNotice && (
+        <div className="bg-indigo-600 text-white px-5 py-2 text-xs flex items-center justify-between shrink-0 shadow-sm animate-in slide-in-from-top-1">
+          <div className="flex items-center gap-2 font-semibold">
+            <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+            <span>{liveUpdateNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLiveUpdateNotice(null)}
+            className="text-white/90 hover:text-white cursor-pointer font-bold px-2 py-0.5 rounded hover:bg-white/10"
+          >
+            Đóng ✕
           </button>
         </div>
       )}

@@ -74,6 +74,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   
   // State thi & xem lại bài thi
   const [takingExam, setTakingExam] = useState<Exam | null>(null);
+  const [examSessionKey, setExamSessionKey] = useState<number>(1);
   const [loadingExamId, setLoadingExamId] = useState<string | null>(null);
   const [reviewingSubmission, setReviewingSubmission] = useState<ExamSubmission | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -88,20 +89,61 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     setTimeout(() => setToastMsg(null), 4000);
   };
 
+  // Tự động cập nhật đề thi ngay lập tức cho học sinh đang làm bài khi giáo viên vừa sửa & lưu đề (không cần reload trang)
+  useEffect(() => {
+    if (!takingExam) return;
+    const latestMeta = exams.find((e) => e.id === takingExam.id);
+    if (!latestMeta) return;
+
+    const hasNewerVersion =
+      (latestMeta.updatedAt && latestMeta.updatedAt !== takingExam.updatedAt) ||
+      latestMeta.title !== takingExam.title ||
+      latestMeta.durationMinutes !== takingExam.durationMinutes ||
+      latestMeta.passingScore !== takingExam.passingScore ||
+      latestMeta.totalScore !== takingExam.totalScore;
+
+    if (!hasNewerVersion) return;
+
+    let cancelled = false;
+    if (latestMeta.questions && latestMeta.questions.length > 0) {
+      setTakingExam(latestMeta);
+      showToast(`Đề thi "${latestMeta.title}" vừa được giáo viên cập nhật!`);
+      return;
+    }
+
+    getExamWithQuestions(takingExam.id, false)
+      .then((freshExam) => {
+        if (cancelled || !freshExam || !freshExam.questions?.length) return;
+        setTakingExam(freshExam);
+        showToast(`Đề thi "${freshExam.title}" vừa được giáo viên cập nhật!`);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [exams, takingExam?.id, takingExam?.updatedAt]);
+
   const handlePortalLogout = () => {
     onLogout();
   };
 
-  // Khởi động làm bài thi: tải toàn bộ câu hỏi qua getExamWithQuestions (Single Query JOIN + Cache)
+  // Khởi động làm bài thi: tải toàn bộ câu hỏi qua getExamWithQuestions (Single Query JOIN + Cache, 0 Row Read nếu đã cache)
   const handleStartExam = async (ex: Exam) => {
+    setExamSessionKey((prev) => prev + 1);
     if (ex.questions && ex.questions.length > 0) {
-      setTakingExam(ex);
+      try {
+        const cachedOrFresh = await getExamWithQuestions(ex.id, false);
+        setTakingExam(cachedOrFresh && cachedOrFresh.questions?.length ? cachedOrFresh : ex);
+      } catch {
+        setTakingExam(ex);
+      }
       return;
     }
 
     setLoadingExamId(ex.id);
     try {
-      const fullExam = await getExamWithQuestions(ex.id);
+      const fullExam = await getExamWithQuestions(ex.id, false);
       if (fullExam && fullExam.questions && fullExam.questions.length > 0) {
         setTakingExam(fullExam);
       } else {
@@ -883,6 +925,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
         return (
           <ExamTakingModal
+            key={`${takingExam.id}_${examSessionKey}`}
             exam={takingExam}
             currentUser={student}
             isTeacherTesting={false}
@@ -938,7 +981,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             onRetakeExam={() => {
               if (targetExam) {
                 setReviewingSubmission(null);
-                setTakingExam(targetExam);
+                handleStartExam(targetExam);
               }
             }}
             isRequiredPassEnforced={isEnforced}

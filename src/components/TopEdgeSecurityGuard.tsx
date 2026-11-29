@@ -5,10 +5,19 @@ interface TopEdgeSecurityGuardProps {
   showWarningNotice?: boolean;
 }
 
+const INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, label, [role="button"], [contenteditable="true"], [data-allow-top-edge="true"]';
+
+function isInteractiveElement(target: EventTarget | null): boolean {
+  if (!target || typeof (target as HTMLElement).closest !== 'function') return false;
+  return Boolean((target as HTMLElement).closest(INTERACTIVE_SELECTOR));
+}
+
 /**
  * TopEdgeSecurityGuard
- * Bảo vệ và khóa triệt để cạnh trên màn hình ở tất cả các giao diện (Làm bài, Điểm thi, Xem lại đáp án, v.v.).
- * Ngăn chặn trình duyệt Chromium/Chrome/Edge hiển thị bong bóng / nút X màu đen khi học sinh rê chuột lên mép trên màn hình.
+ * Vùng bảo vệ mép trên bao phủ toàn bộ chiều ngang cạnh trên màn hình (Chiều cao: 50px).
+ * Ngăn chặn trình duyệt Chromium/Chrome/Edge hiển thị bong bóng / nút X màu đen khi rê chuột lên mép trên,
+ * đồng thời giữ nguyên khả năng bấm các nút điều khiển hợp lệ trong thanh tiêu đề ứng dụng.
  */
 export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
   className = '',
@@ -16,38 +25,44 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
 }) => {
   const [isHovered, setIsHovered] = useState(false);
 
-  // Capture-phase event listeners to intercept mouse and pointer interactions near the top edge
+  // Capture-phase event listeners to intercept mouse and pointer interactions in the 50px top edge zone
   useEffect(() => {
-    const handleTopMouseMove = (e: MouseEvent) => {
-      // Khi con trỏ chuột chạm vào vùng sát mép trên cùng (<= 6px)
-      if (e.clientY <= 6) {
-        e.preventDefault();
-        e.stopPropagation();
+    const handleTopMove = (e: MouseEvent | PointerEvent) => {
+      if (e.clientY <= 50) {
+        const interactive = e.clientY > 10 && isInteractiveElement(e.target);
+        if (!interactive) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.clientY <= 20) {
+            setIsHovered(true);
+          } else {
+            setIsHovered(false);
+          }
+        } else {
+          setIsHovered(false);
+        }
+      } else {
+        setIsHovered((prev) => (prev ? false : prev));
       }
     };
 
     const handleTopClick = (e: MouseEvent) => {
-      // Chặn và nuốt toàn bộ sự kiện click sát mép trên để không kích hoạt bất kỳ nút thoát nào của trình duyệt
-      if (e.clientY <= 14) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
+      if (e.clientY <= 50) {
+        const interactive = e.clientY > 10 && isInteractiveElement(e.target);
+        if (!interactive) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+        }
       }
     };
 
-    const handleTopPointer = (e: PointerEvent) => {
-      if (e.clientY <= 6) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-
-    window.addEventListener('mousemove', handleTopMouseMove, { capture: true, passive: false });
-    window.addEventListener('mouseover', handleTopMouseMove, { capture: true, passive: false });
-    window.addEventListener('mouseenter', handleTopMouseMove, { capture: true, passive: false });
-    window.addEventListener('pointermove', handleTopPointer, { capture: true, passive: false });
-    window.addEventListener('pointerover', handleTopPointer, { capture: true, passive: false });
-    window.addEventListener('pointerenter', handleTopPointer, { capture: true, passive: false });
+    window.addEventListener('mousemove', handleTopMove, { capture: true, passive: false });
+    window.addEventListener('mouseover', handleTopMove, { capture: true, passive: false });
+    window.addEventListener('mouseenter', handleTopMove, { capture: true, passive: false });
+    window.addEventListener('pointermove', handleTopMove, { capture: true, passive: false });
+    window.addEventListener('pointerover', handleTopMove, { capture: true, passive: false });
+    window.addEventListener('pointerenter', handleTopMove, { capture: true, passive: false });
 
     window.addEventListener('mousedown', handleTopClick, { capture: true, passive: false });
     window.addEventListener('mouseup', handleTopClick, { capture: true, passive: false });
@@ -56,12 +71,12 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
     window.addEventListener('contextmenu', handleTopClick, { capture: true, passive: false });
 
     return () => {
-      window.removeEventListener('mousemove', handleTopMouseMove, { capture: true });
-      window.removeEventListener('mouseover', handleTopMouseMove, { capture: true });
-      window.removeEventListener('mouseenter', handleTopMouseMove, { capture: true });
-      window.removeEventListener('pointermove', handleTopPointer, { capture: true });
-      window.removeEventListener('pointerover', handleTopPointer, { capture: true });
-      window.removeEventListener('pointerenter', handleTopPointer, { capture: true });
+      window.removeEventListener('mousemove', handleTopMove, { capture: true });
+      window.removeEventListener('mouseover', handleTopMove, { capture: true });
+      window.removeEventListener('mouseenter', handleTopMove, { capture: true });
+      window.removeEventListener('pointermove', handleTopMove, { capture: true });
+      window.removeEventListener('pointerover', handleTopMove, { capture: true });
+      window.removeEventListener('pointerenter', handleTopMove, { capture: true });
 
       window.removeEventListener('mousedown', handleTopClick, { capture: true });
       window.removeEventListener('mouseup', handleTopClick, { capture: true });
@@ -73,52 +88,54 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
 
   return (
     <>
-      {/* VÙNG CHẮN BẢO VỆ CẠNH TRÊN: Ngăn chặn triệt để dấu X màu đen hoặc thanh thoát toàn màn hình khi rê chuột */}
+      {/* VÙNG BẢO VỆ CẠNH TRÊN (50px TOÀN BỘ CHIỀU NGANG MÀN HÌNH) */}
       <div
-        className={`fixed top-0 left-0 right-0 h-3.5 sm:h-4 z-[9999999] pointer-events-auto bg-transparent select-none cursor-default touch-none ${className}`}
+        data-top-edge-guard="true"
+        className={`fixed top-0 left-0 right-0 w-full h-[50px] z-[9999999] pointer-events-none select-none cursor-default touch-none ${className}`}
         style={{
           zIndex: 9999999,
-          pointerEvents: 'auto',
+          pointerEvents: 'none',
           userSelect: 'none',
           WebkitUserSelect: 'none',
           top: 0,
           left: 0,
           right: 0,
-          height: '14px',
+          width: '100%',
+          height: '50px',
         }}
-        onMouseEnter={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setIsHovered(true);
-        }}
-        onMouseLeave={() => {
-          setIsHovered(false);
-        }}
-        onMouseMove={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-        onMouseOver={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-        onMouseUp={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-      />
+      >
+        {/* Lớp khóa cứng tuyệt đối 10px sát mép trên cùng */}
+        <div
+          className="w-full h-[10px] pointer-events-auto bg-transparent select-none cursor-default touch-none"
+          style={{ pointerEvents: 'auto', height: '10px', width: '100%' }}
+          onMouseEnter={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsHovered(true);
+          }}
+          onMouseLeave={() => setIsHovered(false)}
+          onMouseMove={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onMouseUp={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        />
+      </div>
 
       {/* Thông báo nhắc nhở tinh tế khi học sinh rê chuột lên cạnh trên */}
       {showWarningNotice && isHovered && (

@@ -2,17 +2,17 @@ import { getTursoClient, executeWithRetry } from '../src/lib/turso.ts';
 
 /**
  * =========================================================================
- * API ROUTE: LẤY CHI TIẾT ĐỀ THI & CÂU HỎI (SINGLE QUERY JOIN + IN-MEMORY CACHE)
+ * API ROUTE: LẤY CHI TIẾT ĐỀ THI & CÂU HỎI + KIỂM TRA CẬP NHẬT DELTA (0 ROW READ KHI KHÔNG ĐỔI)
  * =========================================================================
- * 1. Khắc phục triệt để lỗi N+1:
- *    Truy vấn duy nhất bằng LEFT JOIN giữa bảng exams và exam_questions,
- *    lấy toàn bộ thông tin đề thi và câu hỏi trong đúng 1 round-trip tới Turso.
- * 2. Caching phía Server (In-Memory Cache TTL 15 phút):
- *    Nội dung đề thi là dữ liệu tĩnh trong suốt buổi thi.
- *    Hàng trăm/nghìn lượt học sinh tải đề thi sẽ được phục vụ trực tiếp từ bộ nhớ RAM
- *    với thời gian phản hồi < 5ms, 0 lượt đọc (Rows Read = 0) tới Turso Database!
- * 3. Header Cache-Control:
- *    s-maxage=900, stale-while-revalidate=3600 cho Edge/CDN và Browser Cache.
+ * 1. GET /api/exam?id=<examId>
+ *    - Single query LEFT JOIN + fallback questionIds (hỗ trợ đề thi gộp).
+ *    - In-Memory Server Cache 15 phút: 0 Row Read Turso cho mọi lượt đọc tiếp theo.
+ * 2. GET /api/exam?mode=delta&since=<ISO>
+ *    - Dùng Index idx_exams_updatedAt (WHERE updatedAt > ?):
+ *      Khi không có đề thi nào được sửa, Turso đọc ĐÚNG 0 ROW!
+ *    - Kèm Server RAM cache 4 giây để hàng trăm học sinh dùng chung 1 lượt kiểm tra.
+ * 3. POST /api/exam (action: 'invalidate' | 'delete')
+ *    - Xóa cache đề thi ngay lập tức khi giáo viên lưu chỉnh sửa hoặc xóa đề.
  */
 
 interface CachedExamEntry {
@@ -21,25 +21,138 @@ interface CachedExamEntry {
   etag: string;
 }
 
-// In-memory cache trên tiến trình Node.js serverless / server
+interface DeltaCacheEntry {
+  since: string;
+  checkedAt: number;
+  exams: any[];
+}
+
+interface VersionCacheEntry {
+  updatedAt: string;
+  checkedAt: number;
+}
+
 const serverExamCache = new Map<string, CachedExamEntry>();
+const versionCache = new Map<string, VersionCacheEntry>();
+const deletedExamLog: Array<{ id: string; deletedAt: string }> = [];
+let deltaCache: DeltaCacheEntry | null = null;
+
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 phút
+const DELTA_CACHE_TTL_MS = 4000; // 4 giây gộp yêu cầu đồng loạt từ nhiều học sinh
+
+const parseJson = (val: any, fallback: any = []) => {
+  if (!val) return fallback;
+  if (typeof val === 'string') {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return fallback;
+    }
+  }
+  return val;
+};
+
+function normalizeExamMetaRow(r: any) {
+  const classIds = parseJson(r.classIds ?? r.class_ids, []);
+  const questionIds = parseJson(r.questionIds ?? r.question_ids, []);
+  let targetGrades = parseJson(r.targetGrades ?? r.target_grades, []);
+  if (!Array.isArray(targetGrades)) targetGrades = [];
+  if (targetGrades.length === 0 && r.grade) {
+    targetGrades = [String(r.grade).trim()];
+  }
+
+  return {
+    id: String(r.id || ''),
+    title: String(r.title || ''),
+    description: String(r.description || ''),
+    subject: String(r.subject || 'Công nghệ Thông tin'),
+    grade: String(r.grade || 'Khối 12'),
+    targetGrades,
+    creatorId: String(r.creatorId ?? r.creator_id ?? ''),
+    creatorName: String(r.creatorName ?? r.creator_name ?? ''),
+    classIds: Array.isArray(classIds) ? classIds : [],
+    durationMinutes: Number(r.durationMinutes ?? r.duration_minutes ?? 45),
+    totalScore: Number(r.totalScore ?? r.total_score ?? 1000),
+    passingScore: Number(r.passingScore ?? r.passing_score ?? 950),
+    requiredPassCount: Math.max(1, Number(r.requiredPassCount ?? r.required_pass_count ?? 1)),
+    status: String(r.status || 'published'),
+    allowReviewAnswers: Boolean(r.allowReviewAnswers ?? r.allow_review_answers ?? 1),
+    isPracticeTest: Boolean(r.isPracticeTest ?? r.is_practice_test ?? 0),
+    practiceRandomCount: Number(r.practiceRandomCount ?? r.practice_random_count ?? 0),
+    totalQuestions: Number(r.totalQuestions ?? r.total_questions ?? questionIds.length ?? 0),
+    questionIds: Array.isArray(questionIds) ? questionIds : [],
+    createdAt: String(r.createdAt ?? r.created_at ?? new Date().toISOString()),
+    updatedAt: String(r.updatedAt ?? r.updated_at ?? new Date().toISOString()),
+  };
+}
+
+function mapQuestionRow(r: any, fallbackExamId: string) {
+  return {
+    id: String(r.id ?? r.q_id),
+    examId: String(r.examId ?? r.q_examId ?? r.exam_id ?? fallbackExamId),
+    orderIndex: Number(r.orderIndex ?? r.q_orderIndex ?? r.order_index ?? 0),
+    type: String(r.type ?? r.q_type ?? 'single_choice'),
+    title: String(r.title ?? r.q_title ?? ''),
+    mediaType: String(r.mediaType ?? r.q_mediaType ?? r.media_type ?? 'none'),
+    mediaUrl: (r.mediaUrl ?? r.q_mediaUrl ?? r.media_url) || undefined,
+    explanation: (r.explanation ?? r.q_explanation) || undefined,
+    options: parseJson(r.options ?? r.q_options, []),
+    correctOptionId: (r.correctOptionId ?? r.q_correctOptionId ?? r.correct_option_id) || undefined,
+    correctOptionIds: parseJson(r.correctOptionIds ?? r.q_correctOptionIds ?? r.correct_option_ids, []),
+    matchingPairs: parseJson(r.matchingPairs ?? r.q_matchingPairs ?? r.matching_pairs, []),
+    shuffledRightPairs: parseJson(r.shuffledRightPairs ?? r.q_shuffledRightPairs ?? r.shuffled_right_pairs, []),
+    orderingItems: parseJson(r.orderingItems ?? r.q_orderingItems ?? r.ordering_items, []),
+    trueLabel: String(r.trueLabel ?? r.q_trueLabel ?? r.true_label ?? 'Đúng'),
+    falseLabel: String(r.falseLabel ?? r.q_falseLabel ?? r.false_label ?? 'Sai'),
+    tfStatements: parseJson(r.tfStatements ?? r.q_tfStatements ?? r.tf_statements, []),
+    shuffledTfColumns: parseJson(r.shuffledTfColumns ?? r.q_shuffledTfColumns ?? r.shuffled_tf_columns, []),
+    hotspotImageUrl: (r.hotspotImageUrl ?? r.q_hotspotImageUrl ?? r.hotspot_image_url) || undefined,
+    hotspotRegions: parseJson(r.hotspotRegions ?? r.q_hotspotRegions ?? r.hotspot_regions, []),
+    fillBlankTemplate: (r.fillBlankTemplate ?? r.q_fillBlankTemplate ?? r.fill_blank_template) || undefined,
+    fillBlankItems: parseJson(r.fillBlankItems ?? r.q_fillBlankItems ?? r.fill_blank_items, []),
+    createdAt: String(r.createdAt ?? r.q_createdAt ?? new Date().toISOString()),
+    updatedAt: String(r.updatedAt ?? r.q_updatedAt ?? new Date().toISOString()),
+  };
+}
 
 export function clearServerExamCache(examId?: string) {
+  deltaCache = null;
   if (examId) {
     serverExamCache.delete(examId);
+    versionCache.delete(examId);
   } else {
     serverExamCache.clear();
+    versionCache.clear();
   }
 }
 
 export default async function handler(req: any, res: any) {
-  // Hỗ trợ xóa cache khi giáo viên cập nhật đề thi
+  // Hỗ trợ xóa/làm mới cache khi giáo viên cập nhật hoặc xóa đề thi
   if (req.method === 'POST') {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
     if (body?.action === 'invalidate' && body?.examId) {
       clearServerExamCache(body.examId);
+      if (body.examData && Array.isArray(body.examData.questions) && body.examData.questions.length > 0) {
+        const now = Date.now();
+        const etag = `W/"exam_${body.examId}_${body.examData.questions.length}_${body.examData.updatedAt || now}"`;
+        serverExamCache.set(body.examId, { data: body.examData, cachedAt: now, etag });
+        if (body.examData.updatedAt) {
+          versionCache.set(body.examId, { updatedAt: body.examData.updatedAt, checkedAt: now });
+        }
+      }
       return res.status(200).json({ success: true, message: `Đã làm mới cache đề thi ${body.examId}` });
+    }
+    if (body?.action === 'delete' && body?.examId) {
+      const ids: string[] = Array.isArray(body.examIds) ? body.examIds : [String(body.examId)];
+      const deletedAt = new Date().toISOString();
+      ids.forEach((id) => {
+        clearServerExamCache(id);
+        deletedExamLog.push({ id, deletedAt });
+      });
+      if (deletedExamLog.length > 100) {
+        deletedExamLog.splice(0, deletedExamLog.length - 100);
+      }
+      return res.status(200).json({ success: true, deleted: ids });
     }
   }
 
@@ -48,6 +161,69 @@ export default async function handler(req: any, res: any) {
       success: false,
       error: 'Method Not Allowed. Vui lòng gửi yêu cầu GET.',
     });
+  }
+
+  const mode = String(req.query?.mode || '').trim();
+  const now = Date.now();
+
+  // =========================================================================
+  // CHẾ ĐỘ 1: DELTA CHECK (0 ROW READ KHI KHÔNG CÓ ĐỀ THI NÀO THAY ĐỔI)
+  // =========================================================================
+  if (mode === 'delta') {
+    const since = String(req.query?.since || '').trim();
+    const recentDeletedIds = since
+      ? deletedExamLog.filter((d) => d.deletedAt > since).map((d) => d.id)
+      : [];
+
+    if (deltaCache && deltaCache.since === since && now - deltaCache.checkedAt < DELTA_CACHE_TTL_MS) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).json({
+        success: true,
+        exams: deltaCache.exams,
+        deletedExamIds: recentDeletedIds,
+        source: 'server-delta-cache',
+      });
+    }
+
+    try {
+      const db = getTursoClient();
+      const sql = since
+        ? `SELECT * FROM exams WHERE updatedAt > ? ORDER BY updatedAt ASC`
+        : `SELECT * FROM exams ORDER BY updatedAt DESC LIMIT 50`;
+      const args = since ? [since] : [];
+
+      const result = await executeWithRetry(async () => {
+        return await db.execute({ sql, args });
+      }, 2, 400);
+
+      const updatedExams = (result.rows || []).map(normalizeExamMetaRow);
+      updatedExams.forEach((ex) => {
+        const existingCached = serverExamCache.get(ex.id);
+        if (existingCached && (!existingCached.data?.updatedAt || existingCached.data.updatedAt < ex.updatedAt)) {
+          serverExamCache.delete(ex.id);
+        }
+        versionCache.set(ex.id, { updatedAt: ex.updatedAt, checkedAt: now });
+      });
+
+      deltaCache = {
+        since,
+        checkedAt: now,
+        exams: updatedExams,
+      };
+
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).json({
+        success: true,
+        exams: updatedExams,
+        deletedExamIds: recentDeletedIds,
+        source: 'database-delta',
+      });
+    } catch (error: any) {
+      return res.status(500).json({
+        success: false,
+        error: error?.message || 'Lỗi kiểm tra cập nhật đề thi',
+      });
+    }
   }
 
   const examId = String(req.query?.id || req.url?.split('id=')?.[1]?.split('&')?.[0] || '').trim();
@@ -59,17 +235,61 @@ export default async function handler(req: any, res: any) {
     });
   }
 
-  const now = Date.now();
+  // =========================================================================
+  // CHẾ ĐỘ 2: KIỂM TRA PHIÊN BẢN 1 ĐỀ THI (1 ROW READ BY PRIMARY KEY)
+  // =========================================================================
+  if (mode === 'version') {
+    const vCached = versionCache.get(examId);
+    if (vCached && now - vCached.checkedAt < DELTA_CACHE_TTL_MS) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).json({
+        success: true,
+        id: examId,
+        updatedAt: vCached.updatedAt,
+        source: 'version-cache',
+      });
+    }
+
+    try {
+      const db = getTursoClient();
+      const result = await executeWithRetry(async () => {
+        return await db.execute({
+          sql: `SELECT id, updatedAt FROM exams WHERE id = ? LIMIT 1`,
+          args: [examId],
+        });
+      }, 2, 400);
+      const row: any = result.rows?.[0];
+      if (!row) {
+        return res.status(404).json({ success: false, error: 'Exam not found' });
+      }
+      const updatedAt = String(row.updatedAt || '');
+      versionCache.set(examId, { updatedAt, checkedAt: now });
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).json({
+        success: true,
+        id: examId,
+        updatedAt,
+        source: 'database-version',
+      });
+    } catch (error: any) {
+      return res.status(500).json({ success: false, error: error?.message || 'Lỗi kiểm tra phiên bản' });
+    }
+  }
+
+  const forceBypass = req.query?.refresh === '1' || req.query?.force === '1';
+  const minVersion = String(req.query?.v || '').trim();
   const cached = serverExamCache.get(examId);
+  const isCacheFreshForVersion =
+    !minVersion || (cached?.data?.updatedAt && String(cached.data.updatedAt) >= minVersion);
 
   // 1. KIỂM TRA SERVER IN-MEMORY CACHE (0 LƯỢT ĐỌC TURSO)
-  if (cached && now - cached.cachedAt < CACHE_TTL_MS) {
+  if (!forceBypass && cached && isCacheFreshForVersion && now - cached.cachedAt < CACHE_TTL_MS) {
     const clientEtag = req.headers?.['if-none-match'];
     if (clientEtag && clientEtag === cached.etag) {
       return res.status(304).end();
     }
 
-    res.setHeader('Cache-Control', 'public, max-age=900, stale-while-revalidate=3600');
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.setHeader('ETag', cached.etag);
     res.setHeader('X-Cache', 'HIT-SERVER-MEMORY');
     return res.status(200).json({
@@ -86,7 +306,6 @@ export default async function handler(req: any, res: any) {
      * 2. SINGLE QUERY JOIN DUY NHẤT (CHỐNG N+1 QUERY & DÙNG B-TREE INDEX)
      * - Chỉ quét 1 lần bảng exams bằng Primary Key (e.id = ?)
      * - LEFT JOIN exam_questions bằng Index idx_exam_questions_exam_order (e.id = q.examId)
-     * - KHÔNG BAO GIỜ QUÉT TOÀN BẢNG (FULL TABLE SCAN = 0)
      */
     const sql = `
       SELECT 
@@ -97,6 +316,7 @@ export default async function handler(req: any, res: any) {
         e.passingScore AS e_passingScore, e.requiredPassCount AS e_requiredPassCount, e.status AS e_status, 
         e.allowReviewAnswers AS e_allowReviewAnswers, e.isPracticeTest AS e_isPracticeTest, 
         e.practiceRandomCount AS e_practiceRandomCount, e.totalQuestions AS e_totalQuestions,
+        e.questionIds AS e_questionIds,
         e.createdAt AS e_createdAt, e.updatedAt AS e_updatedAt,
         q.id AS q_id, q.examId AS q_examId, q.orderIndex AS q_orderIndex, q.type AS q_type, 
         q.title AS q_title, q.mediaType AS q_mediaType, q.mediaUrl AS q_mediaUrl, 
@@ -126,15 +346,8 @@ export default async function handler(req: any, res: any) {
     }
 
     const firstRow: any = result.rows[0];
-    const parseJson = (val: any, fallback: any = []) => {
-      if (!val) return fallback;
-      if (typeof val === 'string') {
-        try { return JSON.parse(val); } catch { return fallback; }
-      }
-      return val;
-    };
+    const examQuestionIds: string[] = parseJson(firstRow.e_questionIds, []);
 
-    // Chuẩn hóa đề thi từ kết quả JOIN
     const examData: any = {
       id: String(firstRow.e_id || examId),
       title: String(firstRow.e_title || ''),
@@ -154,51 +367,45 @@ export default async function handler(req: any, res: any) {
       isPracticeTest: Boolean(firstRow.e_isPracticeTest ?? 0),
       practiceRandomCount: Number(firstRow.e_practiceRandomCount ?? 0),
       totalQuestions: Number(firstRow.e_totalQuestions ?? 0),
+      questionIds: examQuestionIds,
       createdAt: String(firstRow.e_createdAt || new Date().toISOString()),
       updatedAt: String(firstRow.e_updatedAt || new Date().toISOString()),
       questions: [],
     };
 
     // Gom toàn bộ câu hỏi từ các dòng JOIN
-    const questions: any[] = [];
+    let questions: any[] = [];
     const seenQIds = new Set<string>();
 
     for (const r of (result.rows as any[])) {
       const qId = r.q_id;
       if (qId && !seenQIds.has(qId)) {
         seenQIds.add(qId);
-        questions.push({
-          id: String(qId),
-          examId: String(r.q_examId || examId),
-          orderIndex: Number(r.q_orderIndex ?? questions.length),
-          type: String(r.q_type || 'single_choice'),
-          title: String(r.q_title || ''),
-          mediaType: String(r.q_mediaType || 'none'),
-          mediaUrl: r.q_mediaUrl || undefined,
-          explanation: r.q_explanation || undefined,
-          options: parseJson(r.q_options, []),
-          correctOptionId: r.q_correctOptionId || undefined,
-          correctOptionIds: parseJson(r.q_correctOptionIds, []),
-          matchingPairs: parseJson(r.q_matchingPairs, []),
-          shuffledRightPairs: parseJson(r.q_shuffledRightPairs, []),
-          orderingItems: parseJson(r.q_orderingItems, []),
-          trueLabel: String(r.q_trueLabel || 'Đúng'),
-          falseLabel: String(r.q_falseLabel || 'Sai'),
-          tfStatements: parseJson(r.q_tfStatements, []),
-          shuffledTfColumns: parseJson(r.q_shuffledTfColumns, []),
-          hotspotImageUrl: r.q_hotspotImageUrl || undefined,
-          hotspotRegions: parseJson(r.q_hotspotRegions, []),
-          fillBlankTemplate: r.q_fillBlankTemplate || undefined,
-          fillBlankItems: parseJson(r.q_fillBlankItems, []),
-          createdAt: String(r.q_createdAt || examData.createdAt),
-          updatedAt: String(r.q_updatedAt || examData.updatedAt),
-        });
+        questions.push(mapQuestionRow(r, examId));
       }
+    }
+
+    // Fallback cho đề thi gộp (merged exams) sử dụng questionIds (1 query theo Primary Key IN)
+    if (questions.length === 0 && Array.isArray(examQuestionIds) && examQuestionIds.length > 0) {
+      const placeholders = examQuestionIds.map(() => '?').join(',');
+      try {
+        const qRes = await executeWithRetry(async () => {
+          return await db.execute({
+            sql: `SELECT * FROM exam_questions WHERE id IN (${placeholders})`,
+            args: examQuestionIds,
+          });
+        }, 2, 400);
+        const byId = new Map<string, any>();
+        (qRes.rows || []).forEach((r: any) => {
+          byId.set(String(r.id), mapQuestionRow(r, examId));
+        });
+        questions = examQuestionIds.map((qid) => byId.get(qid)).filter(Boolean);
+      } catch {}
     }
 
     examData.questions = questions;
     examData.totalQuestions = questions.length || examData.totalQuestions;
-    examData.questionIds = questions.map((q) => q.id);
+    examData.questionIds = questions.length > 0 ? questions.map((q) => q.id) : examQuestionIds;
 
     // 3. LƯU VÀO SERVER IN-MEMORY CACHE
     const etag = `W/"exam_${examId}_${questions.length}_${examData.updatedAt}"`;
@@ -207,8 +414,9 @@ export default async function handler(req: any, res: any) {
       cachedAt: now,
       etag,
     });
+    versionCache.set(examId, { updatedAt: examData.updatedAt, checkedAt: now });
 
-    res.setHeader('Cache-Control', 'public, max-age=900, stale-while-revalidate=3600');
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.setHeader('ETag', etag);
     res.setHeader('X-Cache', 'MISS-SAVED-TO-MEMORY');
     return res.status(200).json({

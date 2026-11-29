@@ -295,6 +295,7 @@ CREATE INDEX IF NOT EXISTS idx_users_createdAt ON users(createdAt);
 CREATE INDEX IF NOT EXISTS idx_exams_status ON exams(status);
 CREATE INDEX IF NOT EXISTS idx_exams_creatorId ON exams(creatorId);
 CREATE INDEX IF NOT EXISTS idx_exams_createdAt ON exams(createdAt);
+CREATE INDEX IF NOT EXISTS idx_exams_updatedAt ON exams(updatedAt);
 CREATE INDEX IF NOT EXISTS idx_exams_subject_grade ON exams(subject, grade);
 CREATE INDEX IF NOT EXISTS idx_exams_isPractice ON exams(isPracticeTest);
 

@@ -828,7 +828,15 @@ NOTIFY pgrst, 'reload schema';`;
     try {
       // Luôn luôn đọc đầy đủ câu hỏi trực tiếp từ CSDL Turso để đồng bộ đa máy
       const fullExam = await getExamWithQuestions(exam.id, true);
-      const targetExam = fullExam || exam;
+      const targetExam = fullExam
+        ? {
+            ...fullExam,
+            questions:
+              fullExam.questions && fullExam.questions.length > 0
+                ? fullExam.questions
+                : exam.questions || [],
+          }
+        : exam;
       setEditingExamFull(targetExam);
       setEditingExamId(targetExam.id);
       setExamTitle(targetExam.title);
@@ -3667,8 +3675,8 @@ NOTIFY pgrst, 'reload schema';`;
         <ExamEditorModal
           initialExam={editingExamFull || (editingExamId ? exams.find((e) => e.id === editingExamId) || null : null)}
           assignedClasses={assignedClasses}
-          teacherId={teacher.id}
-          teacherName={teacher.fullName || teacher.username}
+          teacherId={editingExamFull?.creatorId || teacher.id}
+          teacherName={editingExamFull?.creatorName || teacher.fullName || teacher.username}
           teacherSubjects={teacher.subjects}
           existingSubjects={Array.from(new Set(exams.map((e) => e.subject?.trim()).filter(Boolean)))}
           onSave={async (examData) => {

@@ -44,6 +44,37 @@ try {
   syncChannel = null;
 }
 
+// Kênh BroadcastChannel đồng bộ đề thi tức thì (0ms, 0 row read Turso) giữa các tab cùng trình duyệt
+const EXAM_SYNC_CHANNEL = 'thientch_exams_realtime_sync';
+let examSyncChannel: BroadcastChannel | null = null;
+try {
+  if (typeof BroadcastChannel !== 'undefined') {
+    examSyncChannel = new BroadcastChannel(EXAM_SYNC_CHANNEL);
+  }
+} catch {
+  examSyncChannel = null;
+}
+
+function isDbActive(): boolean {
+  return isConfigured || isTursoConfigured();
+}
+
+export function broadcastExamEvent(
+  action: 'UPSERT_EXAM' | 'DELETE_EXAM' | 'DELETE_EXAMS' | 'REFRESH_EXAMS',
+  payload?: any
+) {
+  try {
+    if (examSyncChannel) {
+      examSyncChannel.postMessage({ action, payload, timestamp: Date.now() });
+    }
+  } catch {}
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('thientch_exam_sync_ts', `${Date.now()}_${action}`);
+    }
+  } catch {}
+}
+
 export function broadcastSubmissionEvent(action: 'NEW_SUBMISSION' | 'DELETE_SUBMISSION' | 'REFRESH_ALL', payload?: any) {
   try {
     if (syncChannel) {
@@ -1218,13 +1249,65 @@ export async function checkMultiTablesStatus(): Promise<MultiTablesStatus> {
 /**
  * Upsert a single record into SQLite / Turso using ON CONFLICT(id) DO UPDATE SET ...
  */
+async function ensureMissingColumnsForTable(table: string): Promise<void> {
+  const alterStatements: string[] = [];
+  if (table === USERS_TABLE) {
+    alterStatements.push(
+      `ALTER TABLE "${USERS_TABLE}" ADD COLUMN schoolIds TEXT DEFAULT '[]'`,
+      `ALTER TABLE "${USERS_TABLE}" ADD COLUMN subjects TEXT`,
+      `ALTER TABLE "${USERS_TABLE}" ADD COLUMN phone TEXT`,
+      `ALTER TABLE "${USERS_TABLE}" ADD COLUMN email TEXT`,
+      `ALTER TABLE "${USERS_TABLE}" ADD COLUMN schoolId TEXT`,
+      `ALTER TABLE "${USERS_TABLE}" ADD COLUMN classIds TEXT DEFAULT '[]'`
+    );
+  } else if (table === EXAMS_TABLE) {
+    alterStatements.push(
+      `ALTER TABLE "${EXAMS_TABLE}" ADD COLUMN description TEXT`,
+      `ALTER TABLE "${EXAMS_TABLE}" ADD COLUMN targetGrades TEXT DEFAULT '[]'`,
+      `ALTER TABLE "${EXAMS_TABLE}" ADD COLUMN requiredPassCount INTEGER DEFAULT 1`,
+      `ALTER TABLE "${EXAMS_TABLE}" ADD COLUMN totalQuestions INTEGER DEFAULT 0`,
+      `ALTER TABLE "${EXAMS_TABLE}" ADD COLUMN questionIds TEXT DEFAULT '[]'`,
+      `ALTER TABLE "${EXAMS_TABLE}" ADD COLUMN isPracticeTest INTEGER DEFAULT 0`,
+      `ALTER TABLE "${EXAMS_TABLE}" ADD COLUMN practiceRandomCount INTEGER DEFAULT 0`
+    );
+  } else if (table === EXAM_QUESTIONS_TABLE) {
+    alterStatements.push(
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN examId TEXT`,
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN orderIndex INTEGER DEFAULT 0`,
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN trueLabel TEXT DEFAULT 'Đúng'`,
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN falseLabel TEXT DEFAULT 'Sai'`,
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN hotspotImageUrl TEXT`,
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN fillBlankTemplate TEXT`,
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN shuffledRightPairs TEXT DEFAULT '[]'`,
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN shuffledTfColumns TEXT DEFAULT '[]'`,
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN hotspotRegions TEXT DEFAULT '[]'`,
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN fillBlankItems TEXT DEFAULT '[]'`,
+      `ALTER TABLE "${EXAM_QUESTIONS_TABLE}" ADD COLUMN updatedAt TEXT`
+    );
+  } else if (table === QUESTION_BANK_TABLE) {
+    alterStatements.push(
+      `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN sourceExamId TEXT`,
+      `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN sourceExamTitle TEXT`,
+      `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN fillBlankTemplate TEXT`,
+      `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN fillBlankItems TEXT DEFAULT '[]'`,
+      `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN shuffledRightPairs TEXT DEFAULT '[]'`,
+      `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN shuffledTfColumns TEXT DEFAULT '[]'`
+    );
+  }
+  for (const stmt of alterStatements) {
+    try {
+      await tursoExecute(stmt);
+    } catch {}
+  }
+}
+
 export async function safeDbUpsert(table: string, payload: any): Promise<{ data: any; error: any }> {
   if (!payload || (Array.isArray(payload) && payload.length === 0)) {
     return { data: [], error: null };
   }
 
   const records = Array.isArray(payload) ? payload : [payload];
-  if (!isConfigured) {
+  if (!isDbActive()) {
     return { data: records, error: null };
   }
 
@@ -1265,16 +1348,11 @@ export async function safeDbUpsert(table: string, payload: any): Promise<{ data:
     return { data: records, error: null };
   } catch (err: any) {
     const errMsg = String(err?.message || err || '').toLowerCase();
-    // Tự động xử lý bổ sung cột nếu bảng users hoặc bảng khác thiếu cột
+    // Tự động xử lý bổ sung cột nếu bảng thiếu cột
     if (errMsg.includes('no such column') || errMsg.includes('has no column')) {
       try {
         console.warn(`[Turso] Phát hiện thiếu cột trên bảng ${table}, đang tự động bổ sung cột và thử lại...`);
-        if (table === USERS_TABLE) {
-          await tursoExecute(`ALTER TABLE "${USERS_TABLE}" ADD COLUMN schoolIds TEXT DEFAULT '[]'`);
-          await tursoExecute(`ALTER TABLE "${USERS_TABLE}" ADD COLUMN subjects TEXT`);
-          await tursoExecute(`ALTER TABLE "${USERS_TABLE}" ADD COLUMN phone TEXT`);
-        }
-        // Thử lại batch sau khi đã bổ sung cột
+        await ensureMissingColumnsForTable(table);
         await tursoBatch(statements);
         return { data: records, error: null };
       } catch (retryErr) {
@@ -1290,12 +1368,11 @@ export async function safeDbUpsert(table: string, payload: any): Promise<{ data:
 export const safeDbInsert = safeDbUpsert;
 
 export async function safeDbUpdate(table: string, payload: any, matchColumn: string, matchValue: any): Promise<{ data: any; error: any }> {
-  if (!isConfigured) return { data: null, error: null };
-  try {
+  if (!isDbActive()) return { data: null, error: null };
+  const buildUpdateQuery = () => {
     const item = cleanDbData(prepareDbPayload(table, payload, true));
     const keys = Object.keys(item).filter((k) => k !== matchColumn);
-    if (keys.length === 0) return { data: null, error: null };
-
+    if (keys.length === 0) return null;
     const setClauses = keys.map((k) => `"${k}" = ?`).join(', ');
     const values = keys.map((k) => {
       const val = item[k];
@@ -1304,32 +1381,23 @@ export async function safeDbUpdate(table: string, payload: any, matchColumn: str
       if (typeof val === 'boolean') return val ? 1 : 0;
       return val;
     });
-
     values.push(matchValue);
-    const sql = `UPDATE "${table}" SET ${setClauses} WHERE "${matchColumn}" = ?`;
-    await tursoExecute(sql, values);
+    return { sql: `UPDATE "${table}" SET ${setClauses} WHERE "${matchColumn}" = ?`, values };
+  };
+
+  try {
+    const q = buildUpdateQuery();
+    if (!q) return { data: null, error: null };
+    await tursoExecute(q.sql, q.values);
     return { data: payload, error: null };
   } catch (err: any) {
     const errMsg = String(err?.message || err || '').toLowerCase();
     if (errMsg.includes('no such column') || errMsg.includes('has no column')) {
       try {
-        if (table === USERS_TABLE) {
-          await tursoExecute(`ALTER TABLE "${USERS_TABLE}" ADD COLUMN schoolIds TEXT DEFAULT '[]'`);
-          await tursoExecute(`ALTER TABLE "${USERS_TABLE}" ADD COLUMN subjects TEXT`);
-          await tursoExecute(`ALTER TABLE "${USERS_TABLE}" ADD COLUMN phone TEXT`);
-          const item = cleanDbData(prepareDbPayload(table, payload, true));
-          const keys = Object.keys(item).filter((k) => k !== matchColumn);
-          const setClauses = keys.map((k) => `"${k}" = ?`).join(', ');
-          const values = keys.map((k) => {
-            const val = item[k];
-            if (val === undefined) return null;
-            if (typeof val === 'object' && val !== null) return JSON.stringify(val);
-            if (typeof val === 'boolean') return val ? 1 : 0;
-            return val;
-          });
-          values.push(matchValue);
-          const retrySql = `UPDATE "${table}" SET ${setClauses} WHERE "${matchColumn}" = ?`;
-          await tursoExecute(retrySql, values);
+        await ensureMissingColumnsForTable(table);
+        const q = buildUpdateQuery();
+        if (q) {
+          await tursoExecute(q.sql, q.values);
           return { data: payload, error: null };
         }
       } catch (retryErr) {
@@ -1420,20 +1488,25 @@ export async function saveExamQuestionsToMultiTables(
     }
   });
 
-  if (isConfigured) {
+  if (isDbActive()) {
     try {
-      // 1. Dọn sạch các câu hỏi và lựa chọn cũ của đề thi
-      await tursoExecute(`DELETE FROM "${QUESTION_OPTIONS_TABLE}" WHERE examId = ?`, [examId]);
-      await tursoExecute(`DELETE FROM "${QUESTION_MATCHING_PAIRS_TABLE}" WHERE examId = ?`, [examId]);
-      await tursoExecute(`DELETE FROM "${QUESTION_ORDERING_ITEMS_TABLE}" WHERE examId = ?`, [examId]);
-      await tursoExecute(`DELETE FROM "${QUESTION_TF_STATEMENTS_TABLE}" WHERE examId = ?`, [examId]);
-      await tursoExecute(`DELETE FROM "${QUESTION_FILL_BLANK_ITEMS_TABLE}" WHERE examId = ?`, [examId]);
-      await tursoExecute(`DELETE FROM "${QUESTION_HOTSPOTS_TABLE}" WHERE examId = ?`, [examId]);
-      await tursoExecute(`DELETE FROM "${EXAM_QUESTIONS_TABLE}" WHERE examId = ?`, [examId]);
+      // 1. Dọn sạch các câu hỏi và lựa chọn cũ của đề thi trong 1 batch giao dịch duy nhất
+      await tursoBatch([
+        { sql: `DELETE FROM "${QUESTION_OPTIONS_TABLE}" WHERE examId = ?`, args: [examId] },
+        { sql: `DELETE FROM "${QUESTION_MATCHING_PAIRS_TABLE}" WHERE examId = ?`, args: [examId] },
+        { sql: `DELETE FROM "${QUESTION_ORDERING_ITEMS_TABLE}" WHERE examId = ?`, args: [examId] },
+        { sql: `DELETE FROM "${QUESTION_TF_STATEMENTS_TABLE}" WHERE examId = ?`, args: [examId] },
+        { sql: `DELETE FROM "${QUESTION_FILL_BLANK_ITEMS_TABLE}" WHERE examId = ?`, args: [examId] },
+        { sql: `DELETE FROM "${QUESTION_HOTSPOTS_TABLE}" WHERE examId = ?`, args: [examId] },
+        { sql: `DELETE FROM "${EXAM_QUESTIONS_TABLE}" WHERE examId = ?`, args: [examId] },
+      ]);
 
       // 2. Chèn vào bảng chính exam_questions
       if (questionRows.length > 0) {
-        await safeDbUpsert(EXAM_QUESTIONS_TABLE, questionRows);
+        const qRes = await safeDbUpsert(EXAM_QUESTIONS_TABLE, questionRows);
+        if (qRes.error) {
+          throw qRes.error;
+        }
       }
 
       // 3. Chèn vào các bảng con
@@ -1444,7 +1517,8 @@ export async function saveExamQuestionsToMultiTables(
       if (fillBlankRows.length > 0) await safeDbUpsert(QUESTION_FILL_BLANK_ITEMS_TABLE, fillBlankRows);
       if (hotspotRows.length > 0) await safeDbUpsert(QUESTION_HOTSPOTS_TABLE, hotspotRows);
     } catch (e) {
-      console.warn('saveExamQuestionsToMultiTables error:', e);
+      console.error('saveExamQuestionsToMultiTables error:', e);
+      throw e;
     }
   }
 
@@ -1648,21 +1722,40 @@ const examMemoryCache = new Map<string, CachedExamEntry>();
 const EXAM_CACHE_TTL_MS = 15 * 60 * 1000; // 15 phút (900,000 ms)
 
 /**
- * Xóa cache đề thi khi giáo viên sửa hoặc xóa đề
+ * Xóa hoặc cập nhật tức thì cache đề thi khi giáo viên tạo/sửa/xóa đề
  */
-export function invalidateExamCache(examId?: string) {
+export function invalidateExamCache(examId?: string, updatedExamData?: Exam) {
   if (examId) {
-    examMemoryCache.delete(examId);
+    if (updatedExamData && Array.isArray(updatedExamData.questions) && updatedExamData.questions.length > 0) {
+      const now = Date.now();
+      examMemoryCache.set(examId, { exam: updatedExamData, timestamp: now });
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(
+            `thientch_exam_cache_${examId}`,
+            JSON.stringify({ exam: updatedExamData, timestamp: now })
+          );
+        }
+      } catch {}
+    } else {
+      examMemoryCache.delete(examId);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem(`thientch_exam_cache_${examId}`);
+        }
+      } catch {}
+    }
     try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.removeItem(`thientch_exam_cache_${examId}`);
-      }
-      // Gửi tín hiệu xóa cache phía server qua /api/exam
+      // Gửi tín hiệu xóa/cập nhật cache phía server qua /api/exam
       if (typeof window !== 'undefined' && window.location?.origin) {
         fetch('/api/exam', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'invalidate', examId }),
+          body: JSON.stringify({
+            action: 'invalidate',
+            examId,
+            examData: updatedExamData && updatedExamData.questions?.length ? updatedExamData : undefined,
+          }),
         }).catch(() => {});
       }
     } catch {}
@@ -1682,21 +1775,29 @@ export function invalidateExamCache(examId?: string) {
 
 /**
  * KHẮC PHỤC TRIỆT ĐỂ N+1 QUERY & ROWS READ BÙNG NỔ (Requirement 2 & 4):
- * - Tầng 1: In-Memory Cache (RAM) phản hồi trong 0ms, 0 network request.
+ * - Tầng 1: In-Memory Cache (RAM) phản hồi trong 0ms, 0 network request (kiểm tra updatedAt chống cache cũ).
  * - Tầng 2: LocalStorage Cache phản hồi trong 1ms, 0 network request.
  * - Tầng 3: API Route /api/exam?id=... (Được cache tại Server với TTL 15 phút, 0 Rows Read Turso).
- * - Tầng 4: Single Query LEFT JOIN giữa bảng exams và exam_questions theo examId (1 lượt quét duy nhất có Index).
- * Tuyệt đối không lặp for để truy vấn từng câu hỏi hay từng lựa chọn!
+ * - Tầng 4: Truy vấn Turso trực tiếp bằng Primary Key & Index, tuyệt đối không ghi đè mất câu hỏi cũ.
  */
 export async function getExamWithQuestions(examId: string, forceRefresh = false): Promise<Exam | null> {
   const cleanId = String(examId || '').trim();
   if (!cleanId) return null;
 
   const now = Date.now();
+  const localMatch = localExams.find((e) => e.id === cleanId);
+  const latestKnownUpdatedAt = localMatch?.updatedAt || '';
 
   // TẦNG 1: IN-MEMORY CACHE (0 LƯỢT ĐỌC TURSO)
   const cached = examMemoryCache.get(cleanId);
-  if (!forceRefresh && cached && now - cached.timestamp < EXAM_CACHE_TTL_MS) {
+  if (
+    !forceRefresh &&
+    cached &&
+    now - cached.timestamp < EXAM_CACHE_TTL_MS &&
+    (!latestKnownUpdatedAt || cached.exam.updatedAt >= latestKnownUpdatedAt) &&
+    Array.isArray(cached.exam.questions) &&
+    cached.exam.questions.length > 0
+  ) {
     return cached.exam;
   }
 
@@ -1706,7 +1807,14 @@ export async function getExamWithQuestions(examId: string, forceRefresh = false)
       const stored = localStorage.getItem(`thientch_exam_cache_${cleanId}`);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (parsed?.exam && parsed.timestamp && now - parsed.timestamp < EXAM_CACHE_TTL_MS) {
+        if (
+          parsed?.exam &&
+          parsed.timestamp &&
+          now - parsed.timestamp < EXAM_CACHE_TTL_MS &&
+          (!latestKnownUpdatedAt || parsed.exam.updatedAt >= latestKnownUpdatedAt) &&
+          Array.isArray(parsed.exam.questions) &&
+          parsed.exam.questions.length > 0
+        ) {
           examMemoryCache.set(cleanId, { exam: parsed.exam, timestamp: parsed.timestamp });
           return parsed.exam;
         }
@@ -1714,41 +1822,49 @@ export async function getExamWithQuestions(examId: string, forceRefresh = false)
     } catch {}
   }
 
-  // Kiểm tra trong bộ nhớ localExams nếu đã có câu hỏi
-  const localMatch = localExams.find((e) => e.id === cleanId);
+  // Kiểm tra trong bộ nhớ localExams nếu đã có câu hỏi và còn mới
   if (!forceRefresh && localMatch && localMatch.questions && localMatch.questions.length > 0) {
     examMemoryCache.set(cleanId, { exam: localMatch, timestamp: now });
     return localMatch;
   }
 
-  // TẦNG 3: THỬ GỌI API SERVER /api/exam?id=... (SERVER-SIDE CACHE)
-  if (!forceRefresh && typeof window !== 'undefined' && window.location?.origin) {
+  // TẦNG 3: THỬ GỌI API SERVER /api/exam?id=... (SERVER-SIDE CACHE / SINGLE JOIN)
+  if (typeof window !== 'undefined' && window.location?.origin) {
     try {
-      const res = await fetch(`/api/exam?id=${encodeURIComponent(cleanId)}`, {
-        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' 
-          ? AbortSignal.timeout(6000) 
+      const versionParam = latestKnownUpdatedAt ? `&v=${encodeURIComponent(latestKnownUpdatedAt)}` : '';
+      const url = `/api/exam?id=${encodeURIComponent(cleanId)}${versionParam}${forceRefresh ? '&refresh=1' : ''}`;
+      const res = await fetch(url, {
+        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(6000)
           : undefined,
       });
       if (res.ok) {
         const json = await res.json();
         if (json.success && json.data) {
           const apiExam = json.data as Exam;
-          examMemoryCache.set(cleanId, { exam: apiExam, timestamp: now });
-          try {
-            localStorage.setItem(
-              `thientch_exam_cache_${cleanId}`,
-              JSON.stringify({ exam: apiExam, timestamp: now })
-            );
-          } catch {}
-          // Đồng bộ vào localExams
-          const idx = localExams.findIndex((e) => e.id === cleanId);
-          if (idx >= 0) {
-            localExams[idx] = apiExam;
-          } else {
-            localExams.push(apiExam);
+          if (
+            (!apiExam.questions || apiExam.questions.length === 0) &&
+            localMatch?.questions &&
+            localMatch.questions.length > 0
+          ) {
+            // Bảo vệ tuyệt đối: không để API trống ghi đè mất câu hỏi cục bộ
+          } else if (apiExam.questions && apiExam.questions.length > 0) {
+            examMemoryCache.set(cleanId, { exam: apiExam, timestamp: now });
+            try {
+              localStorage.setItem(
+                `thientch_exam_cache_${cleanId}`,
+                JSON.stringify({ exam: apiExam, timestamp: now })
+              );
+            } catch {}
+            const idx = localExams.findIndex((e) => e.id === cleanId);
+            if (idx >= 0) {
+              localExams[idx] = apiExam;
+            } else {
+              localExams.push(apiExam);
+            }
+            notifyExams();
+            return apiExam;
           }
-          notifyExams();
-          return apiExam;
         }
       }
     } catch {
@@ -1756,21 +1872,15 @@ export async function getExamWithQuestions(examId: string, forceRefresh = false)
     }
   }
 
-  if (!isConfigured) {
-    return localMatch || null;
+  if (!isDbActive()) {
+    return localMatch || cached?.exam || null;
   }
 
   try {
-    /**
-     * TẦNG 4: TRUY VẤN DỮ LIỆU ĐỀ THI VÀ CÂU HỎI TỪ CSDL TURSO (ĐA NỀN TẢNG, AN TOÀN TUYỆT ĐỐI)
-     * - Sử dụng SELECT * để chống lỗi sập do lệch tên cột (no such column).
-     * - Tự động fallback giữa examId và exam_id.
-     * - Tự động đồng bộ các bảng con (question_options, question_matching_pairs, question_bank...).
-     */
     // 1. Tải bản ghi đề thi gốc
     const examRows = await tursoQuery(`SELECT * FROM ${EXAMS_TABLE} WHERE id = ? LIMIT 1`, [cleanId]);
     if (!Array.isArray(examRows) || examRows.length === 0) {
-      return localMatch || null;
+      return localMatch || cached?.exam || null;
     }
 
     const baseExam: Exam = normalizeExam(examRows[0]);
@@ -1778,7 +1888,7 @@ export async function getExamWithQuestions(examId: string, forceRefresh = false)
       ? [...baseExam.questions]
       : [];
 
-    // 2. Nếu đề thi chưa có câu hỏi nhúng sẵn, tải từ bảng exam_questions
+    // 2. Nếu đề thi chưa có câu hỏi nhúng sẵn, tải từ bảng exam_questions theo examId
     if (questions.length === 0) {
       let qRows: any[] = [];
       try {
@@ -1798,6 +1908,25 @@ export async function getExamWithQuestions(examId: string, forceRefresh = false)
       if (Array.isArray(qRows) && qRows.length > 0) {
         questions = qRows.map((r) => normalizeExamQuestion(r, cleanId));
       }
+    }
+
+    // 2b. Fallback: Nếu là đề thi gộp (questionIds trỏ tới câu hỏi ở các đề nguồn trong exam_questions)
+    if (questions.length === 0 && baseExam.questionIds && baseExam.questionIds.length > 0) {
+      try {
+        const placeholders = baseExam.questionIds.map(() => '?').join(',');
+        const qRows = await tursoQuery(
+          `SELECT * FROM ${EXAM_QUESTIONS_TABLE} WHERE id IN (${placeholders})`,
+          baseExam.questionIds
+        );
+        if (Array.isArray(qRows) && qRows.length > 0) {
+          const byId = new Map<string, ExamQuestion>();
+          qRows.forEach((r) => {
+            const norm = normalizeExamQuestion(r, cleanId);
+            byId.set(norm.id, norm);
+          });
+          questions = baseExam.questionIds.map((qid) => byId.get(qid)).filter(Boolean) as ExamQuestion[];
+        }
+      } catch {}
     }
 
     // 3. Fallback: Nếu vẫn chưa có câu hỏi, kiểm tra bảng question_bank
@@ -1832,21 +1961,27 @@ export async function getExamWithQuestions(examId: string, forceRefresh = false)
       }
     }
 
-    // 4. Fallback: Kiểm tra bộ nhớ localExams nếu có
-    if (questions.length === 0 && baseExam.questionIds && baseExam.questionIds.length > 0) {
-      const qIds = baseExam.questionIds;
-      for (const ex of localExams) {
-        if (ex.questions && ex.questions.length > 0) {
-          for (const q of ex.questions) {
-            if (qIds.includes(q.id) && !questions.some((item) => item.id === q.id)) {
-              questions.push(q);
+    // 4. Fallback: Kiểm tra bộ nhớ localExams / cache nếu có
+    if (questions.length === 0) {
+      if (localMatch?.questions && localMatch.questions.length > 0) {
+        questions = [...localMatch.questions];
+      } else if (cached?.exam?.questions && cached.exam.questions.length > 0) {
+        questions = [...cached.exam.questions];
+      } else if (baseExam.questionIds && baseExam.questionIds.length > 0) {
+        const qIds = baseExam.questionIds;
+        for (const ex of localExams) {
+          if (ex.questions && ex.questions.length > 0) {
+            for (const q of ex.questions) {
+              if (qIds.includes(q.id) && !questions.some((item) => item.id === q.id)) {
+                questions.push(q);
+              }
             }
           }
         }
       }
     }
 
-    // 5. Đồng bộ các bảng con: Nạp options, matching pairs, ordering items nếu câu hỏi chưa có đầy đủ
+    // 5. Đồng bộ các bảng con: Nạp options nếu câu hỏi chưa có đầy đủ
     const needsOptions = questions.some(
       (q) => (q.type === 'single_choice' || q.type === 'multiple_choice') && (!q.options || q.options.length === 0)
     );
@@ -1879,6 +2014,7 @@ export async function getExamWithQuestions(examId: string, forceRefresh = false)
           questions = questions.map((q) => {
             const opts = optionsByQ.get(q.id);
             if (opts && opts.length > 0 && (!q.options || q.options.length === 0)) {
+              const correctList = opts.filter((o) => o.isCorrect || o.is_correct);
               return {
                 ...q,
                 options: opts.map((o) => ({
@@ -1886,7 +2022,8 @@ export async function getExamWithQuestions(examId: string, forceRefresh = false)
                   text: String(o.text || ''),
                   imageUrl: o.imageUrl || o.image_url || undefined,
                 })),
-                correctOptionId: opts.find((o) => o.isCorrect || o.is_correct)?.id || q.correctOptionId,
+                correctOptionId: q.type === 'single_choice' ? (correctList[0]?.id || q.correctOptionId) : q.correctOptionId,
+                correctOptionIds: q.type === 'multiple_choice' && correctList.length > 0 ? correctList.map((c) => String(c.id)) : q.correctOptionIds,
               };
             }
             return q;
@@ -1897,265 +2034,200 @@ export async function getExamWithQuestions(examId: string, forceRefresh = false)
 
     // 6. Gán danh sách câu hỏi hoàn chỉnh vào đề thi
     baseExam.questions = questions;
-    baseExam.totalQuestions = questions.length || baseExam.totalQuestions;
-    baseExam.questionIds = questions.map((q) => q.id);
+    baseExam.totalQuestions = questions.length > 0 ? questions.length : baseExam.totalQuestions;
+    baseExam.questionIds = questions.length > 0 ? questions.map((q) => q.id) : (baseExam.questionIds || []);
 
-    // Lưu vào In-Memory Cache (RAM) và LocalStorage (TTL 15 phút)
-    examMemoryCache.set(cleanId, { exam: baseExam, timestamp: now });
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(
-          `thientch_exam_cache_${cleanId}`,
-          JSON.stringify({ exam: baseExam, timestamp: now })
-        );
+    // Chỉ lưu cache & ghi đè localExams nếu thực sự có câu hỏi hoặc bản cũ chưa từng có câu hỏi
+    if (questions.length > 0 || !localMatch?.questions || localMatch.questions.length === 0) {
+      examMemoryCache.set(cleanId, { exam: baseExam, timestamp: now });
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(
+            `thientch_exam_cache_${cleanId}`,
+            JSON.stringify({ exam: baseExam, timestamp: now })
+          );
+        }
+      } catch {}
+
+      const idx = localExams.findIndex((e) => e.id === cleanId);
+      if (idx >= 0) {
+        localExams[idx] = baseExam;
+      } else {
+        localExams.push(baseExam);
       }
-    } catch {}
-
-    // Đồng bộ vào localExams
-    const idx = localExams.findIndex((e) => e.id === cleanId);
-    if (idx >= 0) {
-      localExams[idx] = baseExam;
-    } else {
-      localExams.push(baseExam);
+      notifyExams();
     }
-    notifyExams();
 
     return baseExam;
   } catch (err) {
     console.error(`Lỗi khi nạp chi tiết đề thi ${cleanId}:`, err);
-    return localMatch || null;
+    return localMatch || cached?.exam || null;
   }
 }
 
+let lastKnownExamUpdatedAt = localExams.reduce(
+  (max, e) => (e.updatedAt && e.updatedAt > max ? e.updatedAt : max),
+  ''
+);
+let examDeltaPollTimer: ReturnType<typeof setInterval> | null = null;
+let isCheckingExamUpdates = false;
+
+function getMaxExamUpdatedAt(examsList: Exam[]): string {
+  return examsList.reduce((max, e) => (e.updatedAt && e.updatedAt > max ? e.updatedAt : max), '');
+}
+
+/**
+ * Kiểm tra cập nhật đề thi siêu nhẹ (0 Row Read trên Turso khi không có đề thi nào bị sửa nhờ Index idx_exams_updatedAt).
+ * Cập nhật tức thì danh sách đề thi cho học sinh dù đang ở màn hình chờ hay đang làm bài thi!
+ */
+export async function checkForExamUpdates(): Promise<boolean> {
+  if (isCheckingExamUpdates) return false;
+  if (!isDbActive()) return false;
+
+  isCheckingExamUpdates = true;
+  try {
+    let updatedRows: Exam[] = [];
+    let deletedIds: string[] = [];
+
+    // Ưu tiên kiểm tra qua API route (có server RAM cache gộp nhiều học sinh dùng chung)
+    let apiHandled = false;
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      try {
+        const res = await fetch(
+          `/api/exam?mode=delta&since=${encodeURIComponent(lastKnownExamUpdatedAt)}`,
+          {
+            signal:
+              typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+                ? AbortSignal.timeout(5000)
+                : undefined,
+          }
+        );
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.success && Array.isArray(json.exams)) {
+            updatedRows = json.exams.map((r: any) => normalizeExam(r));
+            if (Array.isArray(json.deletedExamIds)) {
+              deletedIds = json.deletedExamIds.map(String);
+            }
+            apiHandled = true;
+          }
+        }
+      } catch {}
+    }
+
+    // Fallback: Truy vấn trực tiếp Turso với điều kiện có B-Tree Index (WHERE updatedAt > ?) -> 0 Row Read nếu không có thay đổi
+    if (!apiHandled) {
+      const rows = lastKnownExamUpdatedAt
+        ? await tursoQuery(
+            `SELECT * FROM ${EXAMS_TABLE} WHERE updatedAt > ? ORDER BY updatedAt ASC`,
+            [lastKnownExamUpdatedAt]
+          )
+        : await tursoQuery(`SELECT * FROM ${EXAMS_TABLE} ORDER BY createdAt DESC`);
+      if (Array.isArray(rows)) {
+        updatedRows = rows.map(normalizeExam);
+      }
+    }
+
+    let hasChanges = false;
+
+    if (deletedIds.length > 0) {
+      const delSet = new Set(deletedIds);
+      const beforeLen = localExams.length;
+      localExams = localExams.filter((e) => !delSet.has(e.id));
+      deletedIds.forEach((id) => {
+        examMemoryCache.delete(id);
+        try {
+          localStorage.removeItem(`thientch_exam_cache_${id}`);
+        } catch {}
+      });
+      if (localExams.length !== beforeLen) hasChanges = true;
+    }
+
+    if (updatedRows.length > 0) {
+      for (const updatedMeta of updatedRows) {
+        const existingIdx = localExams.findIndex((e) => e.id === updatedMeta.id);
+        const existing = existingIdx >= 0 ? localExams[existingIdx] : undefined;
+
+        const isNewer = !existing || (updatedMeta.updatedAt && updatedMeta.updatedAt > (existing.updatedAt || ''));
+        if (isNewer) {
+          hasChanges = true;
+          // Xóa cache cũ của đề thi này để lần nạp câu hỏi lấy đúng bản mới nhất
+          examMemoryCache.delete(updatedMeta.id);
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.removeItem(`thientch_exam_cache_${updatedMeta.id}`);
+            }
+          } catch {}
+
+          const mergedExam: Exam = {
+            ...updatedMeta,
+            questions: [], // Đánh dấu cần tải câu hỏi mới khi học sinh mở/đang làm đề này
+          };
+
+          if (existingIdx >= 0) {
+            localExams[existingIdx] = mergedExam;
+          } else {
+            localExams.unshift(mergedExam);
+          }
+        }
+      }
+
+      const maxUpdated = getMaxExamUpdatedAt(updatedRows);
+      if (maxUpdated && maxUpdated > lastKnownExamUpdatedAt) {
+        lastKnownExamUpdatedAt = maxUpdated;
+      }
+    }
+
+    if (hasChanges) {
+      localExams = sortByCreatedAt(localExams);
+      notifyExams();
+    }
+
+    return hasChanges;
+  } catch {
+    return false;
+  } finally {
+    isCheckingExamUpdates = false;
+  }
+}
 
 export function subscribeExams(onUpdate: (exams: Exam[]) => void) {
   examListeners.add(onUpdate);
   onUpdate([...localExams]);
 
-  if (isConfigured) {
+  // Kích hoạt vòng kiểm tra delta siêu nhẹ mỗi 8 giây khi tab đang mở (0 Row Read nếu không có đề thi nào sửa)
+  if (typeof window !== 'undefined' && !examDeltaPollTimer) {
+    examDeltaPollTimer = setInterval(() => {
+      if (examListeners.size === 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      checkForExamUpdates().catch(() => {});
+    }, 8000);
+  }
+
+  if (isDbActive()) {
     const fetchExams = async () => {
       try {
         const examsRows = await tursoQuery(`SELECT * FROM ${EXAMS_TABLE} ORDER BY createdAt DESC`);
-        const questionsRows: any[] = [];
-        const optionsRows: any[] = [];
-        const matchingRows: any[] = [];
-        const orderingRows: any[] = [];
-        const tfRows: any[] = [];
-        const fillBlankRows: any[] = [];
-        const hotspotRows: any[] = [];
-        const bankRows: any[] = [];
 
         if (Array.isArray(examsRows)) {
-          const allQuestionsPool = new Map<string, ExamQuestion>();
-
-          // 1. Local question bank
-          localQuestionBank.forEach((q) => {
-            if (q && q.id) allQuestionsPool.set(q.id, q);
-          });
-
-          // 2. Question bank table
-          if (Array.isArray(bankRows)) {
-            for (const bRow of bankRows) {
-              const bQ = normalizeQuestionBankRow(bRow);
-              if (bQ && bQ.id) allQuestionsPool.set(bQ.id, bQ);
-            }
-          }
-
-          // 3. Child tables mapping
-          const optionsByQ = new Map<string, any[]>();
-          if (Array.isArray(optionsRows)) {
-            for (const opt of optionsRows) {
-              const qId = String(opt.questionId || opt.question_id || '');
-              if (qId) {
-                const list = optionsByQ.get(qId) || [];
-                list.push(opt);
-                optionsByQ.set(qId, list);
-              }
-            }
-          }
-
-          const matchingByQ = new Map<string, any[]>();
-          if (Array.isArray(matchingRows)) {
-            for (const p of matchingRows) {
-              const qId = String(p.questionId || p.question_id || '');
-              if (qId) {
-                const list = matchingByQ.get(qId) || [];
-                list.push(p);
-                matchingByQ.set(qId, list);
-              }
-            }
-          }
-
-          const orderingByQ = new Map<string, any[]>();
-          if (Array.isArray(orderingRows)) {
-            for (const o of orderingRows) {
-              const qId = String(o.questionId || o.question_id || '');
-              if (qId) {
-                const list = orderingByQ.get(qId) || [];
-                list.push(o);
-                orderingByQ.set(qId, list);
-              }
-            }
-          }
-
-          const tfByQ = new Map<string, any[]>();
-          if (Array.isArray(tfRows)) {
-            for (const tf of tfRows) {
-              const qId = String(tf.questionId || tf.question_id || '');
-              if (qId) {
-                const list = tfByQ.get(qId) || [];
-                list.push(tf);
-                tfByQ.set(qId, list);
-              }
-            }
-          }
-
-          const fillBlankByQ = new Map<string, any[]>();
-          if (Array.isArray(fillBlankRows)) {
-            for (const fb of fillBlankRows) {
-              const qId = String(fb.questionId || fb.question_id || '');
-              if (qId) {
-                const list = fillBlankByQ.get(qId) || [];
-                list.push(fb);
-                fillBlankByQ.set(qId, list);
-              }
-            }
-          }
-
-          const hotspotsByQ = new Map<string, any[]>();
-          if (Array.isArray(hotspotRows)) {
-            for (const hs of hotspotRows) {
-              const qId = String(hs.questionId || hs.question_id || '');
-              if (qId) {
-                const list = hotspotsByQ.get(qId) || [];
-                list.push(hs);
-                hotspotsByQ.set(qId, list);
-              }
-            }
-          }
-
-          // 4. Questions by examId
-          const questionsByExam = new Map<string, ExamQuestion[]>();
-          if (Array.isArray(questionsRows)) {
-            for (const qRow of questionsRows) {
-              const exId = String(qRow.examId || qRow.exam_id || '');
-              const baseQ = normalizeExamQuestion(qRow, exId);
-              const qId = baseQ.id;
-
-              const opts = optionsByQ.get(qId);
-              if (opts && opts.length > 0) {
-                baseQ.options = opts.map((opt) => ({
-                  id: opt.id,
-                  text: opt.text,
-                  imageUrl: opt.imageUrl || opt.image_url || undefined,
-                }));
-                const correct = opts.filter((o) => o.isCorrect || o.is_correct);
-                if (correct.length === 1) baseQ.correctOptionId = correct[0].id;
-                else if (correct.length > 1) baseQ.correctOptionIds = correct.map((c) => c.id);
-              }
-
-              const pairs = matchingByQ.get(qId);
-              if (pairs && pairs.length > 0) {
-                baseQ.matchingPairs = pairs.map((p) => ({
-                  id: p.id,
-                  leftText: p.leftText || p.left_text,
-                  leftImageUrl: p.leftImageUrl || p.left_image_url || undefined,
-                  rightText: p.rightText || p.right_text,
-                  rightImageUrl: p.rightImageUrl || p.right_image_url || undefined,
-                }));
-              }
-
-              const items = orderingByQ.get(qId);
-              if (items && items.length > 0) {
-                baseQ.orderingItems = items.map((it) => ({
-                  id: it.id,
-                  text: it.text,
-                  imageUrl: it.imageUrl || it.image_url || undefined,
-                }));
-              }
-
-              const tfs = tfByQ.get(qId);
-              if (tfs && tfs.length > 0) {
-                baseQ.tfStatements = tfs.map((t) => ({
-                  id: t.id,
-                  statement: t.statement,
-                  isTrue: Boolean(t.isTrue ?? t.is_true ?? 1),
-                }));
-              }
-
-              const fbs = fillBlankByQ.get(qId);
-              if (fbs && fbs.length > 0) {
-                baseQ.fillBlankItems = fbs.map((fb) => {
-                  let optList = fb.options;
-                  if (typeof optList === 'string') {
-                    try { optList = JSON.parse(optList); } catch { optList = []; }
-                  }
-                  return {
-                    id: fb.id,
-                    placeholderCode: fb.placeholderCode || fb.placeholder_code,
-                    options: Array.isArray(optList) ? optList : [],
-                    correctAnswer: fb.correctAnswer || fb.correct_answer,
-                  };
-                });
-              }
-
-              const hss = hotspotsByQ.get(qId);
-              if (hss && hss.length > 0) {
-                baseQ.hotspotRegions = hss.map((h) => ({
-                  id: h.id,
-                  x: Number(h.x || 0),
-                  y: Number(h.y || 0),
-                  width: Number(h.width || 0),
-                  height: Number(h.height || 0),
-                  label: h.label || undefined,
-                }));
-              }
-
-              allQuestionsPool.set(qId, baseQ);
-              if (exId) {
-                const list = questionsByExam.get(exId) || [];
-                list.push(baseQ);
-                questionsByExam.set(exId, list);
-              }
-            }
-          }
-
-          // Build final exam list
           const remoteExams = examsRows.map((row: any) => {
             const parsed = normalizeExam(row);
-            let examQuestions = questionsByExam.get(parsed.id) || [];
-
-            if (examQuestions.length === 0 && parsed.questionIds && parsed.questionIds.length > 0) {
-              const resolved: ExamQuestion[] = [];
-              for (const qid of parsed.questionIds) {
-                const pooled = allQuestionsPool.get(qid);
-                if (pooled) {
-                  resolved.push(pooled);
-                  continue;
-                }
-                const localExam = localExams.find((e) => e.id === parsed.id);
-                const fromLocal = localExam?.questions?.find((q) => q.id === qid);
-                if (fromLocal) resolved.push(fromLocal);
-              }
-              if (resolved.length > 0) examQuestions = resolved;
-            }
-
-            if (examQuestions.length > 0) {
-              return {
-                ...parsed,
-                questions: examQuestions,
-                totalQuestions: examQuestions.length,
-                questionIds: parsed.questionIds && parsed.questionIds.length > 0 ? parsed.questionIds : examQuestions.map((q) => q.id),
-              };
-            }
-
             const localMatch = localExams.find((l) => l.id === parsed.id);
-            if (localMatch?.questions && localMatch.questions.length > 0) {
+
+            // Chỉ giữ lại câu hỏi cục bộ nếu updatedAt khớp với máy chủ (chống dùng câu hỏi cũ sau khi GV sửa đề)
+            if (
+              localMatch?.questions &&
+              localMatch.questions.length > 0 &&
+              (!parsed.updatedAt || !localMatch.updatedAt || localMatch.updatedAt >= parsed.updatedAt)
+            ) {
               return {
                 ...parsed,
                 questions: localMatch.questions,
                 totalQuestions: localMatch.questions.length,
-                questionIds: parsed.questionIds && parsed.questionIds.length > 0 ? parsed.questionIds : localMatch.questions.map((q) => q.id),
+                questionIds:
+                  parsed.questionIds && parsed.questionIds.length > 0
+                    ? parsed.questionIds
+                    : localMatch.questions.map((q) => q.id),
               };
             }
 
@@ -2165,6 +2237,12 @@ export function subscribeExams(onUpdate: (exams: Exam[]) => void) {
           const remoteIds = new Set(remoteExams.map((e) => e.id));
           const pendingLocal = localExams.filter((e) => !remoteIds.has(e.id));
           localExams = sortByCreatedAt([...remoteExams, ...pendingLocal]);
+
+          const maxUpdated = getMaxExamUpdatedAt(localExams);
+          if (maxUpdated && maxUpdated > lastKnownExamUpdatedAt) {
+            lastKnownExamUpdatedAt = maxUpdated;
+          }
+
           notifyExams();
         }
       } catch (err) {
@@ -2173,14 +2251,61 @@ export function subscribeExams(onUpdate: (exams: Exam[]) => void) {
     };
 
     fetchExams();
-    return () => {
-      examListeners.delete(onUpdate);
-    };
   }
 
   return () => {
     examListeners.delete(onUpdate);
+    if (examListeners.size === 0 && examDeltaPollTimer) {
+      clearInterval(examDeltaPollTimer);
+      examDeltaPollTimer = null;
+    }
   };
+}
+
+// Lắng nghe đồng bộ đề thi tức thì qua BroadcastChannel & LocalStorage giữa các tab cùng trình duyệt (0 Row Read)
+if (typeof window !== 'undefined') {
+  if (examSyncChannel) {
+    examSyncChannel.onmessage = (event) => {
+      const data = event.data;
+      if (!data) return;
+      if (data.action === 'UPSERT_EXAM' && data.payload?.id) {
+        const incoming = normalizeExam(data.payload);
+        if (Array.isArray(data.payload.questions) && data.payload.questions.length > 0) {
+          incoming.questions = data.payload.questions;
+          examMemoryCache.set(incoming.id, { exam: incoming, timestamp: Date.now() });
+        } else {
+          examMemoryCache.delete(incoming.id);
+        }
+        const idx = localExams.findIndex((e) => e.id === incoming.id);
+        if (idx >= 0) {
+          localExams[idx] = incoming;
+        } else {
+          localExams = sortByCreatedAt([incoming, ...localExams]);
+        }
+        if (incoming.updatedAt && incoming.updatedAt > lastKnownExamUpdatedAt) {
+          lastKnownExamUpdatedAt = incoming.updatedAt;
+        }
+        notifyExams();
+      } else if (data.action === 'DELETE_EXAM' && data.payload?.id) {
+        examMemoryCache.delete(data.payload.id);
+        localExams = localExams.filter((e) => e.id !== data.payload.id);
+        notifyExams();
+      } else if (data.action === 'DELETE_EXAMS' && Array.isArray(data.payload?.ids)) {
+        const delSet = new Set<string>(data.payload.ids);
+        delSet.forEach((id) => examMemoryCache.delete(id));
+        localExams = localExams.filter((e) => !delSet.has(e.id));
+        notifyExams();
+      } else if (data.action === 'REFRESH_EXAMS') {
+        checkForExamUpdates().catch(() => {});
+      }
+    };
+  }
+
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'thientch_exam_sync_ts') {
+      checkForExamUpdates().catch(() => {});
+    }
+  });
 }
 
 /**
@@ -2874,7 +2999,11 @@ export async function assignTeacherSchoolAndClasses(
 // ================= CRUD: EXAMS =================
 
 export async function addExam(data: Omit<Exam, 'id' | 'createdAt' | 'updatedAt'>): Promise<Exam> {
-  const now = new Date().toISOString();
+  const candidateNow = new Date().toISOString();
+  const maxExisting = getMaxExamUpdatedAt(localExams);
+  const now = maxExisting && candidateNow <= maxExisting
+    ? new Date(new Date(maxExisting).getTime() + 1000).toISOString()
+    : candidateNow;
   const examId = `exam_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   // Tải toàn bộ ảnh Base64 lên GitHub Repository và đổi thành GitHub Raw URL
@@ -2886,10 +3015,10 @@ export async function addExam(data: Omit<Exam, 'id' | 'createdAt' | 'updatedAt'>
     console.warn('[GitHub Storage] Lỗi xử lý ảnh câu hỏi khi tạo đề:', storageErr);
   }
 
-  // Đảm bảo mỗi câu hỏi có ID cố định ngay từ đầu
+  // Đảm bảo mỗi câu hỏi có ID cố định và orderIndex chuẩn ngay từ đầu
   processedQuestions = processedQuestions.map((q, qIdx) => {
     const qId = String(q.id || `q_${examId}_${qIdx + 1}_${Math.random().toString(36).slice(2, 7)}`).trim();
-    return { ...q, id: qId, examId };
+    return { ...q, id: qId, examId, orderIndex: qIdx };
   });
 
   const questionIds = processedQuestions.map((q) => q.id);
@@ -2905,11 +3034,15 @@ export async function addExam(data: Omit<Exam, 'id' | 'createdAt' | 'updatedAt'>
   };
 
   localExams = sortByCreatedAt([newExam, ...localExams]);
+  if (now > lastKnownExamUpdatedAt) lastKnownExamUpdatedAt = now;
   notifyExams();
 
-  if (isConfigured) {
+  if (isDbActive()) {
     // 1. Lưu bản ghi đề thi vào exams
-    await safeDbUpsert(EXAMS_TABLE, newExam);
+    const examRes = await safeDbUpsert(EXAMS_TABLE, newExam);
+    if (examRes.error) {
+      throw new Error(`Không thể lưu thông tin đề thi lên Turso: ${examRes.error?.message || String(examRes.error)}`);
+    }
 
     // 2. Lưu chi tiết câu hỏi sang các bảng con
     if (processedQuestions.length > 0) {
@@ -2926,16 +3059,15 @@ export async function addExam(data: Omit<Exam, 'id' | 'createdAt' | 'updatedAt'>
     }
   }
 
+  invalidateExamCache(examId, newExam);
+  broadcastExamEvent('UPSERT_EXAM', newExam);
+
   return newExam;
 }
 
 /**
  * Cập nhật vi sai (Delta Update) danh sách câu hỏi đề thi:
- * - Khi giáo viên chỉnh sửa một câu hỏi cụ thể (ví dụ: Câu 10), hệ thống CHỈ UPDATE riêng câu hỏi đó
- *   trong cơ sở dữ liệu bằng cách sử dụng ID hiện có của nó (câu lệnh UPDATE).
- * - Tuyệt đối KHÔNG xóa và tạo lại toàn bộ câu hỏi.
- * - KHÔNG tạo ID câu hỏi mới hoặc tạo bản ghi trùng lặp trong question_bank, exam_questions hay các bảng con.
- * - Tất cả các câu hỏi khác (từ 1 đến 9, 11 đến 15) được giữ nguyên hoàn toàn, bảo toàn ID gốc và các mối quan hệ ban đầu.
+ * - Chỉ UPDATE riêng câu hỏi bị chỉnh sửa bằng ID hiện có, giữ nguyên 100% các câu hỏi không sửa.
  */
 export async function updateExamQuestionsDelta(
   examId: string,
@@ -2954,11 +3086,12 @@ export async function updateExamQuestionsDelta(
   deletedCount: number;
   unchangedCount: number;
 }> {
-  if (!isConfigured) {
+  if (!isDbActive()) {
     return { updatedCount: 0, insertedCount: 0, deletedCount: 0, unchangedCount: 0 };
   }
 
   const now = new Date().toISOString();
+  const isMergedExam = examId.startsWith('exam_merged_');
 
   // 1. Xác định danh sách câu hỏi hiện có của đề thi trước khi chỉnh sửa
   let existingQuestions: ExamQuestion[] = [];
@@ -3005,86 +3138,86 @@ export async function updateExamQuestionsDelta(
     const oldQ = existingMap.get(qId);
 
     if (oldQ) {
-      // Câu hỏi đã có sẵn trong đề thi (ví dụ: Câu 1 -> 9, Câu 10, Câu 11 -> 15)
       const contentChanged = isQuestionContentModified(oldQ, q);
-      const orderChanged = (oldQ.orderIndex ?? -1) !== qIdx;
+      const orderChanged = (oldQ.orderIndex ?? qIdx) !== qIdx;
 
       if (!contentChanged && !orderChanged) {
-        // CÂU HỎI HOÀN TOÀN KHÔNG BỊ SỬA (như Câu 1 đến 9, Câu 11 đến 15):
-        // GIỮ NGUYÊN HOÀN TOÀN, BẢO TOÀN ID GỐC, KHÔNG ĐỤNG CHẠM GÌ ĐẾN CSDL!
         unchangedCount++;
         continue;
       }
 
+      // Bảo toàn examId gốc nếu là đề thi gộp
+      const targetExamId = isMergedExam && oldQ.examId ? oldQ.examId : examId;
+
       if (contentChanged) {
-        // CÂU HỎI BỊ CHỈNH SỬA (như Câu 10):
-        // 1. Chỉ UPDATE riêng câu hỏi này trong exam_questions bằng ID hiện có (UPDATE ... WHERE id = ?)
-        const updatedQRow = toDbExamQuestionRow({ ...q, id: qId, examId, orderIndex: qIdx }, examId, qIdx);
+        // 1. Upsert câu hỏi bị sửa trong exam_questions theo ID hiện có (chống mất nếu chưa tồn tại dòng cũ)
+        const updatedQRow = toDbExamQuestionRow({ ...q, id: qId, examId: targetExamId, orderIndex: qIdx }, targetExamId, qIdx);
         updatedQRow.updatedAt = now;
-        await safeDbUpdate(EXAM_QUESTIONS_TABLE, updatedQRow, 'id', qId);
+        const upRes = await safeDbUpsert(EXAM_QUESTIONS_TABLE, [updatedQRow]);
+        if (upRes.error) {
+          throw upRes.error;
+        }
 
-        // 2. Làm mới bảng con (options, matching...) của RIÊNG câu hỏi qId này
-        // Tuyệt đối không xóa hay ảnh hưởng đến bất kỳ câu hỏi nào khác!
-        await tursoExecute(`DELETE FROM "${QUESTION_OPTIONS_TABLE}" WHERE questionId = ?`, [qId]);
-        await tursoExecute(`DELETE FROM "${QUESTION_MATCHING_PAIRS_TABLE}" WHERE questionId = ?`, [qId]);
-        await tursoExecute(`DELETE FROM "${QUESTION_ORDERING_ITEMS_TABLE}" WHERE questionId = ?`, [qId]);
-        await tursoExecute(`DELETE FROM "${QUESTION_TF_STATEMENTS_TABLE}" WHERE questionId = ?`, [qId]);
-        await tursoExecute(`DELETE FROM "${QUESTION_FILL_BLANK_ITEMS_TABLE}" WHERE questionId = ?`, [qId]);
-        await tursoExecute(`DELETE FROM "${QUESTION_HOTSPOTS_TABLE}" WHERE questionId = ?`, [qId]);
+        // 2. Làm mới bảng con của RIÊNG câu hỏi qId này trong 1 batch
+        await tursoBatch([
+          { sql: `DELETE FROM "${QUESTION_OPTIONS_TABLE}" WHERE questionId = ?`, args: [qId] },
+          { sql: `DELETE FROM "${QUESTION_MATCHING_PAIRS_TABLE}" WHERE questionId = ?`, args: [qId] },
+          { sql: `DELETE FROM "${QUESTION_ORDERING_ITEMS_TABLE}" WHERE questionId = ?`, args: [qId] },
+          { sql: `DELETE FROM "${QUESTION_TF_STATEMENTS_TABLE}" WHERE questionId = ?`, args: [qId] },
+          { sql: `DELETE FROM "${QUESTION_FILL_BLANK_ITEMS_TABLE}" WHERE questionId = ?`, args: [qId] },
+          { sql: `DELETE FROM "${QUESTION_HOTSPOTS_TABLE}" WHERE questionId = ?`, args: [qId] },
+        ]);
 
-        // Ghi lại bảng con tương ứng với dạng câu hỏi cho đúng ID qId
         if (q.options && Array.isArray(q.options)) {
           const optRows = q.options.map((opt, optIdx) => {
             const isCorrect =
               opt.id === q.correctOptionId ||
               (Array.isArray(q.correctOptionIds) && q.correctOptionIds.includes(opt.id));
-            return toDbQuestionOptionRow(opt, qId, examId, optIdx, isCorrect);
+            return toDbQuestionOptionRow(opt, qId, targetExamId, optIdx, isCorrect);
           });
           if (optRows.length > 0) await safeDbUpsert(QUESTION_OPTIONS_TABLE, optRows);
         }
 
         if (q.matchingPairs && Array.isArray(q.matchingPairs)) {
           const matchingRows = q.matchingPairs.map((pair, pairIdx) =>
-            toDbQuestionMatchingPairRow(pair, qId, examId, pairIdx)
+            toDbQuestionMatchingPairRow(pair, qId, targetExamId, pairIdx)
           );
           if (matchingRows.length > 0) await safeDbUpsert(QUESTION_MATCHING_PAIRS_TABLE, matchingRows);
         }
 
         if (q.orderingItems && Array.isArray(q.orderingItems)) {
           const ordRows = q.orderingItems.map((ord, ordIdx) =>
-            toDbQuestionOrderingItemRow(ord, qId, examId, ordIdx)
+            toDbQuestionOrderingItemRow(ord, qId, targetExamId, ordIdx)
           );
           if (ordRows.length > 0) await safeDbUpsert(QUESTION_ORDERING_ITEMS_TABLE, ordRows);
         }
 
         if (q.tfStatements && Array.isArray(q.tfStatements)) {
           const tfRows = q.tfStatements.map((tf, tfIdx) =>
-            toDbQuestionTfStatementRow(tf, qId, examId, tfIdx)
+            toDbQuestionTfStatementRow(tf, qId, targetExamId, tfIdx)
           );
           if (tfRows.length > 0) await safeDbUpsert(QUESTION_TF_STATEMENTS_TABLE, tfRows);
         }
 
         if (q.fillBlankItems && Array.isArray(q.fillBlankItems)) {
           const fbRows = q.fillBlankItems.map((fb, fbIdx) =>
-            toDbQuestionFillBlankItemRow(fb, qId, examId, fbIdx)
+            toDbQuestionFillBlankItemRow(fb, qId, targetExamId, fbIdx)
           );
           if (fbRows.length > 0) await safeDbUpsert(QUESTION_FILL_BLANK_ITEMS_TABLE, fbRows);
         }
 
         if (q.hotspotRegions && Array.isArray(q.hotspotRegions)) {
           const hsRows = q.hotspotRegions.map((hs, hsIdx) =>
-            toDbQuestionHotspotRow(hs, qId, examId, hsIdx)
+            toDbQuestionHotspotRow(hs, qId, targetExamId, hsIdx)
           );
           if (hsRows.length > 0) await safeDbUpsert(QUESTION_HOTSPOTS_TABLE, hsRows);
         }
 
-        // 3. Cập nhật RIÊNG câu hỏi này trong question_bank nếu đã có trong ngân hàng
-        // Bằng lệnh UPDATE theo ID hiện có (UPDATE ... WHERE id = ?)
-        // Tuyệt đối không tạo bản ghi mới hoặc trùng lặp đối với câu hỏi chưa sửa!
+        // 3. Cập nhật RIÊNG câu hỏi này trong question_bank
         const bankPayload = toDbQuestionBankRow({
           ...q,
           id: qId,
-          sourceExamId: examId,
+          sourceExamId: targetExamId,
           sourceExamTitle: examMeta?.title || oldQ.sourceExamTitle,
           subject: examMeta?.subject || oldQ.subject || 'Công nghệ Thông tin',
           grade: examMeta?.grade || oldQ.grade || 'Khối 12',
@@ -3108,14 +3241,16 @@ export async function updateExamQuestionsDelta(
 
         updatedCount++;
       } else if (orderChanged) {
-        // Chỉ đổi thứ tự hiển thị, không sửa nội dung
         await safeDbUpdate(EXAM_QUESTIONS_TABLE, { orderIndex: qIdx, updatedAt: now }, 'id', qId);
         updatedCount++;
       }
     } else {
       // CÂU HỎI MỚI ĐƯỢC THÊM VÀO ĐỀ THI
       const newQRow = toDbExamQuestionRow({ ...q, id: qId, examId, orderIndex: qIdx }, examId, qIdx);
-      await safeDbUpsert(EXAM_QUESTIONS_TABLE, [newQRow]);
+      const insRes = await safeDbUpsert(EXAM_QUESTIONS_TABLE, [newQRow]);
+      if (insRes.error) {
+        throw insRes.error;
+      }
 
       if (q.options && Array.isArray(q.options)) {
         const optRows = q.options.map((opt, optIdx) => {
@@ -3162,7 +3297,6 @@ export async function updateExamQuestionsDelta(
         if (hsRows.length > 0) await safeDbUpsert(QUESTION_HOTSPOTS_TABLE, hsRows);
       }
 
-      // Lưu câu mới vào question_bank
       await saveQuestionsToBank([{ ...q, id: qId }], {
         sourceExamId: examId,
         sourceExamTitle: examMeta?.title,
@@ -3176,8 +3310,14 @@ export async function updateExamQuestionsDelta(
     }
   }
 
-  // 3. Xử lý các câu hỏi cũ đã bị XÓA khỏi đề thi (gom thành 1 batch duy nhất, KHÔNG lặp query)
-  const deletedIds = Array.from(existingMap.keys()).filter((oldId) => !incomingIds.has(oldId));
+  // 3. Xử lý các câu hỏi cũ đã bị XÓA khỏi đề thi (không xóa câu gốc nếu là đề thi gộp)
+  const deletedIds = Array.from(existingMap.keys()).filter((oldId) => {
+    if (incomingIds.has(oldId)) return false;
+    const oldQ = existingMap.get(oldId);
+    if (isMergedExam && oldQ?.examId && oldQ.examId !== examId) return false;
+    return true;
+  });
+
   if (deletedIds.length > 0) {
     const placeholders = deletedIds.map(() => '?').join(', ');
     await tursoBatch([
@@ -3192,9 +3332,6 @@ export async function updateExamQuestionsDelta(
     deletedCount = deletedIds.length;
   }
 
-  // Xóa cache đề thi sau khi cập nhật vi sai thành công
-  invalidateExamCache(examId);
-
   console.info(
     `[Turso Delta Update] Đề thi ${examId}: ${updatedCount} câu hỏi cập nhật (UPDATE), ${unchangedCount} câu hỏi giữ nguyên, ${insertedCount} câu mới, ${deletedCount} câu đã xóa.`
   );
@@ -3203,16 +3340,22 @@ export async function updateExamQuestionsDelta(
 }
 
 export async function updateExam(id: string, data: Partial<Exam>): Promise<void> {
-  const now = new Date().toISOString();
-
-  // Xóa cache đề thi ngay lập tức
-  invalidateExamCache(id);
+  const existingExam = localExams.find((e) => e.id === id);
+  const candidateNow = new Date().toISOString();
+  const maxExisting = getMaxExamUpdatedAt(localExams);
+  const now = maxExisting && candidateNow <= maxExisting
+    ? new Date(new Date(maxExisting).getTime() + 1000).toISOString()
+    : candidateNow;
 
   // Lưu lại danh sách câu hỏi hiện tại trước khi cập nhật bộ nhớ cục bộ
-  const existingExam = localExams.find((e) => e.id === id);
-  const oldQuestions = existingExam?.questions ? [...existingExam.questions] : [];
+  const oldQuestions = existingExam?.questions && existingExam.questions.length > 0
+    ? [...existingExam.questions]
+    : [];
 
-  let processedQuestions = data.questions;
+  let processedQuestions = Array.isArray(data.questions) && data.questions.length > 0
+    ? data.questions
+    : undefined;
+
   if (processedQuestions && processedQuestions.length > 0) {
     try {
       const storageRes = await processQuestionsImagesForStorage(processedQuestions);
@@ -3220,6 +3363,13 @@ export async function updateExam(id: string, data: Partial<Exam>): Promise<void>
     } catch (storageErr) {
       console.warn('[GitHub Storage] Lỗi xử lý ảnh câu hỏi khi cập nhật đề:', storageErr);
     }
+
+    processedQuestions = processedQuestions.map((q, qIdx) => ({
+      ...q,
+      id: String(q.id || `q_${id}_${qIdx + 1}_${Date.now()}`).trim(),
+      examId: q.examId || id,
+      orderIndex: qIdx,
+    }));
   }
 
   const updatedPayload: Partial<Exam> = {
@@ -3231,31 +3381,53 @@ export async function updateExam(id: string, data: Partial<Exam>): Promise<void>
     updatedPayload.questions = processedQuestions;
     updatedPayload.questionIds = processedQuestions.map((q) => q.id);
     updatedPayload.totalQuestions = processedQuestions.length;
+  } else {
+    // Nếu chỉ sửa thông tin đề thi (không gửi danh sách câu hỏi), tuyệt đối giữ nguyên câu hỏi hiện có
+    delete updatedPayload.questions;
   }
 
-  localExams = localExams.map((e) => (e.id === id ? { ...e, ...updatedPayload } : e));
+  const mergedLocalExam: Exam | undefined = existingExam
+    ? {
+        ...existingExam,
+        ...updatedPayload,
+        questions: processedQuestions || existingExam.questions || [],
+        questionIds: updatedPayload.questionIds || existingExam.questionIds || [],
+        totalQuestions: updatedPayload.totalQuestions ?? existingExam.totalQuestions ?? (existingExam.questions?.length || 0),
+        updatedAt: now,
+      }
+    : undefined;
+
+  localExams = localExams.map((e) => (e.id === id && mergedLocalExam ? mergedLocalExam : e));
+  if (now > lastKnownExamUpdatedAt) lastKnownExamUpdatedAt = now;
   notifyExams();
 
-  if (isConfigured) {
-    await safeDbUpdate(EXAMS_TABLE, updatedPayload, 'id', id);
+  if (isDbActive()) {
+    const dbRes = await safeDbUpdate(EXAMS_TABLE, updatedPayload, 'id', id);
+    if (dbRes.error) {
+      throw new Error(`Không thể lưu thông tin đề thi lên Turso: ${dbRes.error?.message || String(dbRes.error)}`);
+    }
     if (processedQuestions && processedQuestions.length > 0) {
-      // Cập nhật vi sai (Delta Update):
-      // Chỉ UPDATE câu hỏi bị sửa đổi bằng ID hiện có (câu lệnh UPDATE),
-      // Tuyệt đối không xóa toàn bộ, không tạo ID mới, không tạo bản ghi trùng lặp,
-      // Giữ nguyên hoàn toàn các câu hỏi không bị sửa đổi.
       await updateExamQuestionsDelta(
         id,
         processedQuestions,
         {
-          title: updatedPayload.title || data.title,
-          subject: updatedPayload.subject || data.subject,
-          grade: updatedPayload.grade || data.grade,
-          creatorId: updatedPayload.creatorId || data.creatorId,
-          creatorName: updatedPayload.creatorName || data.creatorName,
+          title: updatedPayload.title || existingExam?.title,
+          subject: updatedPayload.subject || existingExam?.subject,
+          grade: updatedPayload.grade || existingExam?.grade,
+          creatorId: updatedPayload.creatorId || existingExam?.creatorId,
+          creatorName: updatedPayload.creatorName || existingExam?.creatorName,
         },
         oldQuestions
       );
     }
+  }
+
+  // Làm mới cache ngay lập tức với dữ liệu mới nhất & phát tín hiệu đồng bộ tới học sinh (0ms trên cùng trình duyệt, tức thì qua API)
+  invalidateExamCache(id, mergedLocalExam);
+  if (mergedLocalExam) {
+    broadcastExamEvent('UPSERT_EXAM', mergedLocalExam);
+  } else {
+    broadcastExamEvent('REFRESH_EXAMS');
   }
 }
 
@@ -3263,11 +3435,21 @@ export async function deleteExam(id: string): Promise<void> {
   invalidateExamCache(id);
   localExams = localExams.filter((e) => e.id !== id);
   notifyExams();
+  broadcastExamEvent('DELETE_EXAM', { id });
 
-  if (isConfigured) {
+  try {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      fetch('/api/exam', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', examId: id }),
+      }).catch(() => {});
+    }
+  } catch {}
+
+  if (isDbActive()) {
     try {
       // Yêu cầu: Khi giáo viên xóa đề thi KHÔNG xóa chi tiết câu hỏi và ngân hàng câu hỏi.
-      // Chỉ xóa bản ghi đề thi trong bảng exams:
       await tursoExecute(`DELETE FROM "${EXAMS_TABLE}" WHERE id = ?`, [id]);
     } catch (err) {
       console.warn('deleteExam error:', err);
@@ -3281,12 +3463,21 @@ export async function deleteMultipleExams(ids: string[]): Promise<number> {
   const idSet = new Set(ids);
   localExams = localExams.filter((e) => !idSet.has(e.id));
   notifyExams();
+  broadcastExamEvent('DELETE_EXAMS', { ids });
 
-  if (isConfigured) {
+  try {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      fetch('/api/exam', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', examId: ids[0], examIds: ids }),
+      }).catch(() => {});
+    }
+  } catch {}
+
+  if (isDbActive()) {
     try {
       const placeholders = ids.map(() => '?').join(', ');
-      // Yêu cầu: Khi giáo viên xóa đề thi KHÔNG xóa chi tiết câu hỏi và ngân hàng câu hỏi.
-      // Chỉ xóa bản ghi đề thi trong bảng exams:
       await tursoExecute(`DELETE FROM "${EXAMS_TABLE}" WHERE id IN (${placeholders})`, ids);
     } catch (err) {
       console.warn('deleteMultipleExams error:', err);
@@ -3406,10 +3597,19 @@ export async function mergeExams(
   totalScore?: number,
   requiredPassCount?: number
 ): Promise<Exam> {
-  const sourceExams: Exam[] =
+  const rawSourceExams: Exam[] =
     Array.isArray(sourceExamsOrIds) && sourceExamsOrIds.length > 0 && typeof sourceExamsOrIds[0] === 'object'
       ? (sourceExamsOrIds as Exam[])
       : localExams.filter((e) => (sourceExamsOrIds as string[]).includes(e.id));
+
+  // Đảm bảo luôn nạp đủ câu hỏi nếu đề nguồn chưa được nạp sẵn trong RAM
+  const sourceExams: Exam[] = await Promise.all(
+    rawSourceExams.map(async (ex) => {
+      if (ex.questions && ex.questions.length > 0) return ex;
+      const hydrated = await getExamWithQuestions(ex.id);
+      return hydrated || ex;
+    })
+  );
 
   // Tái sử dụng nguyên vẹn các câu hỏi gốc từ đề nguồn - KHÔNG tạo ID mới, KHÔNG tạo bản ghi mới trong Turso
   const mergedQuestions: ExamQuestion[] = [];
@@ -3449,7 +3649,11 @@ export async function mergeExams(
     actualCreatorName = durationOrCreator.fullName || durationOrCreator.username;
   }
 
-  const now = new Date().toISOString();
+  const candidateNow = new Date().toISOString();
+  const maxExisting = getMaxExamUpdatedAt(localExams);
+  const now = maxExisting && candidateNow <= maxExisting
+    ? new Date(new Date(maxExisting).getTime() + 1000).toISOString()
+    : candidateNow;
   const examId = `exam_merged_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const questionIds = mergedQuestions.map((q) => q.id);
 
@@ -3479,23 +3683,20 @@ export async function mergeExams(
 
   // 1. Cập nhật In-Memory & LocalStorage cache
   localExams = sortByCreatedAt([newExam, ...localExams]);
-  examMemoryCache.set(examId, { exam: newExam, timestamp: Date.now() });
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(`thientch_exam_cache_${examId}`, JSON.stringify({ exam: newExam, timestamp: Date.now() }));
-    }
-  } catch {}
-
+  if (now > lastKnownExamUpdatedAt) lastKnownExamUpdatedAt = now;
   notifyExams();
 
   // 2. Chỉ lưu bản ghi đề thi mới vào bảng exams (CHỈ 1 BẢN GHI ĐỀ, KHÔNG THÊM CÂU HỎI MỚI VÀO TURSO)
-  if (isConfigured) {
+  if (isDbActive()) {
     try {
       await safeDbUpsert(EXAMS_TABLE, newExam);
     } catch (e) {
       console.warn('Lưu đề thi gộp vào Turso thất bại:', e);
     }
   }
+
+  invalidateExamCache(examId, newExam);
+  broadcastExamEvent('UPSERT_EXAM', newExam);
 
   return newExam;
 }

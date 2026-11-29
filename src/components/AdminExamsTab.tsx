@@ -315,7 +315,16 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
     try {
       // Đọc đầy đủ đề thi và câu hỏi trực tiếp từ CSDL Turso để đồng bộ đa máy
       const fullExam = await getExamWithQuestions(exam.id, true);
-      setEditingExam(fullExam || exam);
+      const targetExam = fullExam
+        ? {
+            ...fullExam,
+            questions:
+              fullExam.questions && fullExam.questions.length > 0
+                ? fullExam.questions
+                : exam.questions || [],
+          }
+        : exam;
+      setEditingExam(targetExam);
       setIsEditorOpen(true);
     } catch (err) {
       console.error('Lỗi nạp đề thi từ Turso:', err);
@@ -404,6 +413,13 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
       const fullExam = await getExamWithQuestions(exam.id, true);
       const targetExam = fullExam || exam;
       const clonedTitle = `[Bản sao] ${targetExam.title}`;
+      const baseTs = Date.now();
+      const clonedQuestions = targetExam.questions
+        ? targetExam.questions.map((q, qIdx) => ({
+            ...JSON.parse(JSON.stringify(q)),
+            id: `q_${baseTs}_${qIdx}_${Math.random().toString(36).slice(2, 6)}`,
+          }))
+        : [];
       await addExam({
         title: clonedTitle,
         description: targetExam.description ? `(Bản sao) ${targetExam.description}` : undefined,
@@ -414,13 +430,14 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
         creatorName: currentUser.fullName || currentUser.username,
         classIds: targetExam.classIds ? [...targetExam.classIds] : [],
         durationMinutes: targetExam.durationMinutes,
-        totalScore: 1000,
-        passingScore: 950,
+        totalScore: targetExam.totalScore || 1000,
+        passingScore: targetExam.passingScore || 950,
+        requiredPassCount: targetExam.requiredPassCount || 1,
         status: 'hidden', // Mặc định bản sao để tạm ẩn để admin rà soát
         allowReviewAnswers: targetExam.allowReviewAnswers,
         isPracticeTest: targetExam.isPracticeTest,
         practiceRandomCount: targetExam.practiceRandomCount,
-        questions: targetExam.questions ? JSON.parse(JSON.stringify(targetExam.questions)) : [],
+        questions: clonedQuestions,
       });
       showToast(`Đã nhân bản đề thi thành "${clonedTitle}" thành công!`);
     } catch {
