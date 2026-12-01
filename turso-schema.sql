@@ -268,6 +268,15 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   createdAt TEXT DEFAULT (datetime('now'))
 );
 
+-- 16. BẢNG PHIÊN ĐĂNG NHẬP DUY NHẤT (user_sessions - 1 máy / 1 tài khoản)
+CREATE TABLE IF NOT EXISTS user_sessions (
+  userId TEXT PRIMARY KEY,
+  role TEXT NOT NULL,
+  sessionId TEXT NOT NULL,
+  deviceInfo TEXT,
+  updatedAt TEXT DEFAULT (datetime('now'))
+);
+
 -- =========================================================================
 -- CHỈ MỤC (INDEXES) TỐI ƯU HÓA TRUY VẤN TURSO / SQLITE (CHỐNG FULL TABLE SCAN)
 -- =========================================================================

@@ -738,6 +738,13 @@ export async function initTursoSchema(client: Client = turso, force = false): Pr
       details TEXT,
       createdAt TEXT DEFAULT (datetime('now'))
     );`,
+    `CREATE TABLE IF NOT EXISTS user_sessions (
+      userId TEXT PRIMARY KEY,
+      role TEXT NOT NULL,
+      sessionId TEXT NOT NULL,
+      deviceInfo TEXT,
+      updatedAt TEXT DEFAULT (datetime('now'))
+    );`,
     `CREATE INDEX IF NOT EXISTS idx_schools_code ON schools(code);`,
     `CREATE INDEX IF NOT EXISTS idx_schools_createdAt ON schools(createdAt);`,
     `CREATE INDEX IF NOT EXISTS idx_classes_schoolId ON classes(schoolId);`,
@@ -855,6 +862,15 @@ export async function testConnection(): Promise<boolean> {
     turso.execute(`ALTER TABLE exams ADD COLUMN questionIds TEXT DEFAULT '[]'`).catch(() => {});
     turso.execute(`ALTER TABLE exams ADD COLUMN totalQuestions INTEGER DEFAULT 0`).catch(() => {});
     turso.execute(`CREATE INDEX IF NOT EXISTS idx_exams_updatedAt ON exams(updatedAt)`).catch(() => {});
+    turso.execute(`
+      CREATE TABLE IF NOT EXISTS user_sessions (
+        userId TEXT PRIMARY KEY,
+        role TEXT NOT NULL,
+        sessionId TEXT NOT NULL,
+        deviceInfo TEXT,
+        updatedAt TEXT DEFAULT (datetime('now'))
+      )
+    `).catch(() => {});
     // Tự động dọn dẹp triệt để các bản nháp thi (draft) cũ còn sót lại trong submissions
     turso.execute(`DELETE FROM submissions WHERE id LIKE 'draft_%' OR examTitle = 'Bản nháp thi'`).catch(() => {});
     return true;

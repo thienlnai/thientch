@@ -21,7 +21,7 @@ import { Language, TRANSLATIONS, UserAccount, Student } from '../types/index.ts'
 import { LanguageSelector } from './LanguageSelector.tsx';
 import { LoginModalForgot } from './LoginModalForgot.tsx';
 import { ThientchLogo } from './ThientchLogo.tsx';
-import { INITIAL_ADMIN_PASSWORD } from '../services/dbService.ts';
+import { INITIAL_ADMIN_PASSWORD, claimUserSession } from '../services/dbService.ts';
 import itIllustration from '../assets/images/thientch_it_exam_illustration_1790165224287.jpg';
 
 interface LoginPageProps {
@@ -30,10 +30,13 @@ interface LoginPageProps {
   onLoginSuccess: (
     role: 'admin' | 'teacher' | 'student',
     userData: UserAccount | Student,
-    remember: boolean
+    remember: boolean,
+    sessionId: string
   ) => void;
   users: UserAccount[];
   students: Student[];
+  forcedLogoutNotice?: string | null;
+  onClearForcedLogoutNotice?: () => void;
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({
@@ -42,6 +45,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
   users,
   students,
+  forcedLogoutNotice,
+  onClearForcedLogoutNotice,
 }) => {
   const t = TRANSLATIONS[lang];
 
@@ -65,6 +70,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    onClearForcedLogoutNotice?.();
 
     const cleanUsername = username.trim();
     const cleanPassword = password;
@@ -76,105 +82,106 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
     setIsSubmitting(true);
 
-    // Giả lập await API Đăng nhập xác thực với Turso / Users collection
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    try {
+      // Giả lập await API Đăng nhập xác thực với Turso / Users collection
+      await new Promise((resolve) => setTimeout(resolve, 200));
 
-    // 1. Root Admin Priority Check (Guarantees system administrator access never gets locked out)
-    const isAdminUsername =
-      cleanUsername.toLowerCase() === 'admin' ||
-      cleanUsername.toLowerCase() === 'admin@exam.edu.vn';
+      // 1. Root Admin Priority Check (Guarantees system administrator access never gets locked out)
+      const isAdminUsername =
+        cleanUsername.toLowerCase() === 'admin' ||
+        cleanUsername.toLowerCase() === 'admin@exam.edu.vn';
 
-    if (
-      isAdminUsername &&
-      (cleanPassword === INITIAL_ADMIN_PASSWORD ||
-       cleanPassword === '8653564@Thien' ||
-       cleanPassword === 'admin')
-    ) {
-      const adminAccount = users.find((u) => u.role === 'admin') || {
-        id: 'admin_root',
-        fullName: 'Quản trị viên Hệ thống (Thiện L.N)',
-        username: 'admin',
-        password: INITIAL_ADMIN_PASSWORD,
-        email: 'admin@exam.edu.vn',
-        phone: '0908 653 564',
-        subjects: 'Quản trị Hệ thống Khảo thí',
-        role: 'admin' as const,
-        status: 'active' as const,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
+      if (
+        isAdminUsername &&
+        (cleanPassword === INITIAL_ADMIN_PASSWORD ||
+         cleanPassword === '8653564@Thien' ||
+         cleanPassword === 'admin')
+      ) {
+        const adminAccount = users.find((u) => u.role === 'admin') || {
+          id: 'admin_root',
+          fullName: 'Quản trị viên Hệ thống (Thiện L.N)',
+          username: 'admin',
+          password: INITIAL_ADMIN_PASSWORD,
+          email: 'admin@exam.edu.vn',
+          phone: '0908 653 564',
+          subjects: 'Quản trị Hệ thống Khảo thí',
+          role: 'admin' as const,
+          status: 'active' as const,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
 
-      if (rememberMe) {
-        localStorage.setItem('thientch_remembered_username', cleanUsername);
-      } else {
-        localStorage.removeItem('thientch_remembered_username');
-      }
+        if (rememberMe) {
+          localStorage.setItem('thientch_remembered_username', cleanUsername);
+        } else {
+          localStorage.removeItem('thientch_remembered_username');
+        }
 
-      setIsSubmitting(false);
-      onLoginSuccess('admin', adminAccount, rememberMe);
-      return;
-    }
-
-    // 2. Check in users collection (Admin or Teacher)
-    const matchedUser = users.find((u) => {
-      const usernameMatch =
-        u.username.toLowerCase() === cleanUsername.toLowerCase() ||
-        u.email.toLowerCase() === cleanUsername.toLowerCase();
-      if (!usernameMatch) return false;
-
-      // Admin fallback check
-      if (u.role === 'admin' && (cleanPassword === INITIAL_ADMIN_PASSWORD || cleanPassword === '8653564@Thien')) {
-        return true;
-      }
-      return u.password === cleanPassword;
-    });
-
-    if (matchedUser) {
-      if (matchedUser.status === 'suspended') {
-        setErrorMsg(t.errorAccountSuspended);
-        setIsSubmitting(false);
+        const sessionId = await claimUserSession(adminAccount.id, 'admin');
+        onLoginSuccess('admin', adminAccount, rememberMe, sessionId);
         return;
       }
 
-      if (rememberMe) {
-        localStorage.setItem('thientch_remembered_username', cleanUsername);
-      } else {
-        localStorage.removeItem('thientch_remembered_username');
-      }
+      // 2. Check in users collection (Admin or Teacher)
+      const matchedUser = users.find((u) => {
+        const usernameMatch =
+          u.username.toLowerCase() === cleanUsername.toLowerCase() ||
+          u.email.toLowerCase() === cleanUsername.toLowerCase();
+        if (!usernameMatch) return false;
 
-      setIsSubmitting(false);
-      onLoginSuccess(matchedUser.role, matchedUser, rememberMe);
-      return;
-    }
+        // Admin fallback check
+        if (u.role === 'admin' && (cleanPassword === INITIAL_ADMIN_PASSWORD || cleanPassword === '8653564@Thien')) {
+          return true;
+        }
+        return u.password === cleanPassword;
+      });
 
-    // 3. Check in students collection (by studentCode or username)
-    const matchedStudent = students.find((s) => {
-      const idMatch =
-        s.username.toLowerCase() === cleanUsername.toLowerCase() ||
-        s.studentCode.toLowerCase() === cleanUsername.toLowerCase();
-      return idMatch && s.password === cleanPassword;
-    });
+      if (matchedUser) {
+        if (matchedUser.status === 'suspended') {
+          setErrorMsg(t.errorAccountSuspended);
+          return;
+        }
 
-    if (matchedStudent) {
-      if (matchedStudent.status === 'suspended') {
-        setErrorMsg(t.errorAccountSuspended);
-        setIsSubmitting(false);
+        if (rememberMe) {
+          localStorage.setItem('thientch_remembered_username', cleanUsername);
+        } else {
+          localStorage.removeItem('thientch_remembered_username');
+        }
+
+        const sessionId = await claimUserSession(matchedUser.id, matchedUser.role);
+        onLoginSuccess(matchedUser.role, matchedUser, rememberMe, sessionId);
         return;
       }
 
-      if (rememberMe) {
-        localStorage.setItem('thientch_remembered_username', cleanUsername);
-      } else {
-        localStorage.removeItem('thientch_remembered_username');
+      // 3. Check in students collection (by studentCode or username)
+      const matchedStudent = students.find((s) => {
+        const idMatch =
+          s.username.toLowerCase() === cleanUsername.toLowerCase() ||
+          s.studentCode.toLowerCase() === cleanUsername.toLowerCase();
+        return idMatch && s.password === cleanPassword;
+      });
+
+      if (matchedStudent) {
+        if (matchedStudent.status === 'suspended') {
+          setErrorMsg(t.errorAccountSuspended);
+          return;
+        }
+
+        if (rememberMe) {
+          localStorage.setItem('thientch_remembered_username', cleanUsername);
+        } else {
+          localStorage.removeItem('thientch_remembered_username');
+        }
+
+        const sessionId = await claimUserSession(matchedStudent.id, 'student');
+        onLoginSuccess('student', matchedStudent, rememberMe, sessionId);
+        return;
       }
 
+      setErrorMsg(t.errorInvalidCredentials);
+    } finally {
       setIsSubmitting(false);
-      onLoginSuccess('student', matchedStudent, rememberMe);
-      return;
     }
-
-    setErrorMsg(t.errorInvalidCredentials);
-    setIsSubmitting(false);
   };
 
   return (
@@ -406,6 +413,31 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   {t.loginSubtitle}
                 </p>
               </div>
+
+              {/* Forced Logout Notice (when another device logs into the same account) */}
+              {forcedLogoutNotice && (
+                <div
+                  role="alert"
+                  className="p-3.5 bg-amber-950/50 border border-amber-500/50 rounded-xl flex items-start justify-between gap-3 text-amber-100 animate-in fade-in duration-200 shadow-md shadow-amber-950/20"
+                >
+                  <div className="flex items-start gap-3">
+                    <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="text-xs sm:text-sm font-semibold leading-relaxed">
+                      {forcedLogoutNotice}
+                    </div>
+                  </div>
+                  {onClearForcedLogoutNotice && (
+                    <button
+                      type="button"
+                      onClick={onClearForcedLogoutNotice}
+                      aria-label={lang === 'vi' ? 'Đóng thông báo' : 'Dismiss notice'}
+                      className="text-amber-300/80 hover:text-amber-100 text-xs font-bold px-1.5 py-0.5 rounded cursor-pointer shrink-0"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Authentication Error Alert Message */}
               {errorMsg && (

@@ -77,6 +77,12 @@ function apiRoutesDevPlugin() {
             await executeHandler(handler, body);
             return;
           }
+          if (pathname === '/api/session') {
+            const { default: handler } = await import('./api/session.ts');
+            const body = req.method === 'POST' ? await parseBody() : {};
+            await executeHandler(handler, body);
+            return;
+          }
         } catch (err: any) {
           console.error('API Route execution error:', err);
           res.statusCode = 500;

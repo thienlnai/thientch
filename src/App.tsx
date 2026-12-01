@@ -22,6 +22,8 @@ import {
   subscribeSubmissions,
   getStudentSubmissions,
   seedInitialDataIfNeeded,
+  releaseUserSession,
+  subscribeSessionKick,
 } from './services/dbService.ts';
 import { testConnection } from './turso.ts';
 import { LoginPage } from './components/LoginPage.tsx';
@@ -44,9 +46,11 @@ export default function App() {
   // Connectivity
   const [isLiveSync, setIsLiveSync] = useState(false);
 
-  // Current Logged-in State
+  // Current Logged-in State (sessionId kept exclusively in React memory)
   const [currentUserRole, setCurrentUserRole] = useState<'admin' | 'teacher' | 'student' | null>(null);
   const [currentUserData, setCurrentUserData] = useState<UserAccount | Student | null>(null);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
+  const [forcedLogoutNotice, setForcedLogoutNotice] = useState<string | null>(null);
 
   // 1. Initialize core metadata subscriptions (schools, classes, students, users, exams)
   useEffect(() => {
@@ -99,20 +103,63 @@ export default function App() {
     }
   }, [users.length === 0, schools.length === 0]);
 
+  // Enforce 1 active device per user: auto-logout Device 1 when Device 2 logs in
+  useEffect(() => {
+    const activeUserId = currentUserData?.id;
+    if (!activeUserId || !currentSessionId) return;
+
+    const unsubKick = subscribeSessionKick(activeUserId, currentSessionId, (deviceInfo) => {
+      try {
+        (navigator as any).keyboard?.unlock?.();
+      } catch {}
+      try {
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch {}
+
+      const cleanDevice = deviceInfo ? String(deviceInfo).trim() : '';
+      const message =
+        lang === 'vi'
+          ? cleanDevice
+            ? `Tài khoản của bạn vừa đăng nhập trên thiết bị khác (${cleanDevice}). Thiết bị này đã tự động đăng xuất để đảm bảo mỗi tài khoản chỉ đăng nhập trên 1 máy duy nhất.`
+            : 'Tài khoản của bạn vừa đăng nhập trên một thiết bị khác. Thiết bị này đã tự động đăng xuất để đảm bảo mỗi tài khoản chỉ đăng nhập trên 1 máy duy nhất.'
+          : cleanDevice
+          ? `Your account just signed in on another device (${cleanDevice}). This session was automatically signed out because only 1 active device is allowed per account.`
+          : 'Your account just signed in on another device. This session was automatically signed out because only 1 active device is allowed per account.';
+
+      setForcedLogoutNotice(message);
+      setCurrentUserRole(null);
+      setCurrentUserData(null);
+      setCurrentSessionId(null);
+    });
+
+    return () => {
+      unsubKick();
+    };
+  }, [currentUserData?.id, currentSessionId, lang]);
+
   // Handle Login
   const handleLoginSuccess = (
     role: 'admin' | 'teacher' | 'student',
     userData: UserAccount | Student,
-    _remember: boolean
+    _remember: boolean,
+    sessionId: string
   ) => {
+    setForcedLogoutNotice(null);
     setCurrentUserRole(role);
     setCurrentUserData(userData);
+    setCurrentSessionId(sessionId);
   };
 
   // Handle Logout
   const handleLogout = () => {
+    if (currentUserData?.id && currentSessionId) {
+      releaseUserSession(currentUserData.id, currentSessionId).catch(() => {});
+    }
     setCurrentUserRole(null);
     setCurrentUserData(null);
+    setCurrentSessionId(null);
   };
 
   // Render Portals based on Role
@@ -186,6 +233,8 @@ export default function App() {
         onLoginSuccess={handleLoginSuccess}
         lang={lang}
         onLanguageChange={(newLang) => setLang(newLang)}
+        forcedLogoutNotice={forcedLogoutNotice}
+        onClearForcedLogoutNotice={() => setForcedLogoutNotice(null)}
       />
     </>
   );

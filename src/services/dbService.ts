@@ -4369,3 +4369,301 @@ export async function reportExamViolation(
     return false;
   }
 }
+
+// =========================================================================
+// QUẢN LÝ PHIÊN ĐĂNG NHẬP DUY NHẤT (1 MÁY / 1 TÀI KHOẢN)
+// =========================================================================
+
+const USER_SESSIONS_TABLE = 'user_sessions';
+const authSessionChannel =
+  typeof BroadcastChannel !== 'undefined'
+    ? new BroadcastChannel('thientch_auth_session_sync')
+    : null;
+
+function generateClientSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `sess_${Date.now()}_${crypto.randomUUID()}`;
+  }
+  return `sess_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function getClientDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Thiết bị khác';
+  const ua = navigator.userAgent || '';
+  if (/Edg\//i.test(ua)) return 'Microsoft Edge';
+  if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) return 'Google Chrome';
+  if (/Firefox\//i.test(ua)) return 'Mozilla Firefox';
+  if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) return 'Apple Safari';
+  return ua.slice(0, 80) || 'Thiết bị khác';
+}
+
+function broadcastSessionClaimed(userId: string, sessionId: string) {
+  try {
+    authSessionChannel?.postMessage({ action: 'SESSION_CLAIMED', userId, sessionId });
+  } catch {}
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(
+        'thientch_session_kick_ping',
+        JSON.stringify({ userId, ts: Date.now() })
+      );
+    }
+  } catch {}
+}
+
+/**
+ * Cấp quyền phiên đăng nhập duy nhất cho thiết bị hiện tại.
+ * Nếu tài khoản này đang đăng nhập ở máy khác, máy cũ sẽ tự động bị đăng xuất.
+ */
+export async function claimUserSession(userId: string, role: string): Promise<string> {
+  const cleanUserId = String(userId || '').trim();
+  const cleanRole = String(role || 'student').trim();
+  const deviceInfo = getClientDeviceLabel();
+  let sessionId = '';
+
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    try {
+      const res = await fetch('/api/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'claim',
+          userId: cleanUserId,
+          role: cleanRole,
+          deviceInfo,
+        }),
+        signal:
+          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(5000)
+            : undefined,
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && json.sessionId) {
+          sessionId = String(json.sessionId);
+        }
+      }
+    } catch {}
+  }
+
+  // Fallback truy vấn trực tiếp Turso nếu chưa chạy qua API route
+  if (!sessionId) {
+    sessionId = generateClientSessionId();
+    if (isDbActive() && cleanUserId) {
+      const nowIso = new Date().toISOString();
+      try {
+        await tursoExecute(
+          `INSERT INTO "${USER_SESSIONS_TABLE}" (userId, role, sessionId, deviceInfo, updatedAt)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(userId) DO UPDATE SET
+             role = excluded.role,
+             sessionId = excluded.sessionId,
+             deviceInfo = excluded.deviceInfo,
+             updatedAt = excluded.updatedAt`,
+          [cleanUserId, cleanRole, sessionId, deviceInfo, nowIso]
+        );
+      } catch (err: any) {
+        const msg = String(err?.message || err || '').toLowerCase();
+        if (msg.includes('no such table')) {
+          try {
+            await tursoExecute(`
+              CREATE TABLE IF NOT EXISTS "${USER_SESSIONS_TABLE}" (
+                userId TEXT PRIMARY KEY,
+                role TEXT NOT NULL,
+                sessionId TEXT NOT NULL,
+                deviceInfo TEXT,
+                updatedAt TEXT DEFAULT (datetime('now'))
+              )
+            `);
+            await tursoExecute(
+              `INSERT INTO "${USER_SESSIONS_TABLE}" (userId, role, sessionId, deviceInfo, updatedAt)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(userId) DO UPDATE SET
+                 role = excluded.role,
+                 sessionId = excluded.sessionId,
+                 deviceInfo = excluded.deviceInfo,
+                 updatedAt = excluded.updatedAt`,
+              [cleanUserId, cleanRole, sessionId, deviceInfo, nowIso]
+            );
+          } catch {}
+        }
+      }
+    }
+  }
+
+  if (cleanUserId && sessionId) {
+    broadcastSessionClaimed(cleanUserId, sessionId);
+  }
+  return sessionId;
+}
+
+/**
+ * Kiểm tra phiên hiện tại có còn hiệu lực hay đã bị thiết bị khác đăng nhập thay thế (tối đa 1 Row Read PK).
+ */
+export async function verifyUserSession(
+  userId: string,
+  sessionId: string
+): Promise<{ valid: boolean; deviceInfo?: string }> {
+  const cleanUserId = String(userId || '').trim();
+  const cleanSessionId = String(sessionId || '').trim();
+  if (!cleanUserId || !cleanSessionId) return { valid: true };
+
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    try {
+      const res = await fetch(
+        `/api/session?userId=${encodeURIComponent(cleanUserId)}&sessionId=${encodeURIComponent(cleanSessionId)}`,
+        {
+          cache: 'no-store',
+          signal:
+            typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(5000)
+              : undefined,
+        }
+      );
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.success && typeof json.valid === 'boolean') {
+          return { valid: json.valid, deviceInfo: json.deviceInfo };
+        }
+      }
+    } catch {}
+  }
+
+  if (!isDbActive()) return { valid: true };
+
+  try {
+    const rows = await tursoQuery<{ sessionId: string; deviceInfo?: string }>(
+      `SELECT sessionId, deviceInfo FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? LIMIT 1`,
+      [cleanUserId]
+    );
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return { valid: true };
+    }
+    const active = rows[0];
+    return {
+      valid: String(active.sessionId || '') === cleanSessionId,
+      deviceInfo: active.deviceInfo,
+    };
+  } catch {
+    return { valid: true };
+  }
+}
+
+/**
+ * Giải phóng phiên khi người dùng chủ động bấm Đăng xuất (chỉ xóa nếu đúng sessionId của máy này).
+ */
+export async function releaseUserSession(userId: string, sessionId: string): Promise<void> {
+  const cleanUserId = String(userId || '').trim();
+  const cleanSessionId = String(sessionId || '').trim();
+  if (!cleanUserId || !cleanSessionId) return;
+
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    try {
+      await fetch('/api/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'logout',
+          userId: cleanUserId,
+          sessionId: cleanSessionId,
+        }),
+      });
+      return;
+    } catch {}
+  }
+
+  if (isDbActive()) {
+    try {
+      await tursoExecute(
+        `DELETE FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? AND sessionId = ?`,
+        [cleanUserId, cleanSessionId]
+      );
+    } catch {}
+  }
+}
+
+/**
+ * Giám sát phiên đăng nhập độc quyền: tự động đá máy thứ nhất ngay khi phát hiện máy thứ hai đăng nhập.
+ */
+export function subscribeSessionKick(
+  userId: string,
+  sessionId: string,
+  onKicked: (deviceInfo?: string) => void
+): () => void {
+  const cleanUserId = String(userId || '').trim();
+  const cleanSessionId = String(sessionId || '').trim();
+  if (!cleanUserId || !cleanSessionId) return () => {};
+
+  let kicked = false;
+  let lastVerifyAt = 0;
+
+  const triggerKick = (deviceInfo?: string) => {
+    if (kicked) return;
+    kicked = true;
+    onKicked(deviceInfo);
+  };
+
+  const runVerify = async (force = false) => {
+    if (kicked) return;
+    const now = Date.now();
+    if (!force && now - lastVerifyAt < 3000) return;
+    lastVerifyAt = now;
+    const res = await verifyUserSession(cleanUserId, cleanSessionId);
+    if (!res.valid) {
+      triggerKick(res.deviceInfo);
+    }
+  };
+
+  const handleChannelMessage = (event: MessageEvent) => {
+    const data = event?.data;
+    if (
+      data &&
+      data.action === 'SESSION_CLAIMED' &&
+      data.userId === cleanUserId &&
+      data.sessionId &&
+      data.sessionId !== cleanSessionId
+    ) {
+      triggerKick();
+    }
+  };
+
+  const handleStorageEvent = (e: StorageEvent) => {
+    if (e.key === 'thientch_session_kick_ping' && e.newValue) {
+      try {
+        const parsed = JSON.parse(e.newValue);
+        if (parsed?.userId === cleanUserId) {
+          runVerify(true);
+        }
+      } catch {}
+    }
+  };
+
+  const handleFocusOrVisible = () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    runVerify(false);
+  };
+
+  authSessionChannel?.addEventListener('message', handleChannelMessage);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', handleStorageEvent);
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+  }
+
+  // Kiểm tra nhẹ mỗi 8 giây khi tab đang mở (chỉ đọc 0-1 Row Read theo Primary Key nhờ server RAM cache)
+  const intervalId = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    runVerify(false);
+  }, 8000);
+
+  return () => {
+    clearInterval(intervalId);
+    authSessionChannel?.removeEventListener('message', handleChannelMessage);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('storage', handleStorageEvent);
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    }
+  };
+}
+
