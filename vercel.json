@@ -1,7 +1,11 @@
 {
   "rewrites": [
     {
-      "source": "/((?!api/|robots\\.txt$|sitemap\\.xml$|favicon\\.svg$|thientch_logo\\.svg$|og-image\\.jpg$).*)",
+      "source": "/google(.*)\\.html",
+      "destination": "/google$1.html"
+    },
+    {
+      "source": "/((?!google.*\\.html).*)",
       "destination": "/index.html"
     }
   ]
