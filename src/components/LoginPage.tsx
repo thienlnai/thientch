@@ -220,6 +220,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
             {/* Top Identity & Headlines */}
             <div className="relative z-10 space-y-4">
+              <h1 className="sr-only">
+                THIENTCH (Thiên Tech, Thientech, Thien tch) – Hệ Thống Kiểm Tra Trực Tuyến Công Nghệ Thông Tin
+              </h1>
 
               {/* System Title: 100% width, increased vertical height and impact */}
               <div className="w-full select-none pt-1 overflow-hidden">
