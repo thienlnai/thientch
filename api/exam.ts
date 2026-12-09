@@ -86,10 +86,11 @@ function normalizeExamMetaRow(r: any) {
   };
 }
 
-function mapQuestionRow(r: any, fallbackExamId: string) {
+function mapQuestionRow(r: any, fallbackExamId: string, isBankRow = false) {
+  const resolvedExamId = String(r.examId ?? r.q_examId ?? r.exam_id ?? r.sourceExamId ?? r.source_exam_id ?? fallbackExamId);
   return {
     id: String(r.id ?? r.q_id),
-    examId: String(r.examId ?? r.q_examId ?? r.exam_id ?? fallbackExamId),
+    examId: resolvedExamId,
     orderIndex: Number(r.orderIndex ?? r.q_orderIndex ?? r.order_index ?? 0),
     type: String(r.type ?? r.q_type ?? 'single_choice'),
     title: String(r.title ?? r.q_title ?? ''),
@@ -110,6 +111,7 @@ function mapQuestionRow(r: any, fallbackExamId: string) {
     hotspotRegions: parseJson(r.hotspotRegions ?? r.q_hotspotRegions ?? r.hotspot_regions, []),
     fillBlankTemplate: (r.fillBlankTemplate ?? r.q_fillBlankTemplate ?? r.fill_blank_template) || undefined,
     fillBlankItems: parseJson(r.fillBlankItems ?? r.q_fillBlankItems ?? r.fill_blank_items, []),
+    ...(isBankRow ? { isFromBank: true, sourceExamId: r.sourceExamId ?? r.source_exam_id ?? undefined } : {}),
     createdAt: String(r.createdAt ?? r.q_createdAt ?? new Date().toISOString()),
     updatedAt: String(r.updatedAt ?? r.q_updatedAt ?? new Date().toISOString()),
   };
@@ -199,7 +201,7 @@ export default async function handler(req: any, res: any) {
       const updatedExams = (result.rows || []).map(normalizeExamMetaRow);
       updatedExams.forEach((ex) => {
         const existingCached = serverExamCache.get(ex.id);
-        if (existingCached && (!existingCached.data?.updatedAt || existingCached.data.updatedAt < ex.updatedAt)) {
+        if (existingCached && existingCached.data?.updatedAt !== ex.updatedAt) {
           serverExamCache.delete(ex.id);
         }
         versionCache.set(ex.id, { updatedAt: ex.updatedAt, checkedAt: now });
@@ -280,7 +282,7 @@ export default async function handler(req: any, res: any) {
   const minVersion = String(req.query?.v || '').trim();
   const cached = serverExamCache.get(examId);
   const isCacheFreshForVersion =
-    !minVersion || (cached?.data?.updatedAt && String(cached.data.updatedAt) >= minVersion);
+    !minVersion || (cached?.data?.updatedAt && String(cached.data.updatedAt) === minVersion);
 
   // 1. KIỂM TRA SERVER IN-MEMORY CACHE (0 LƯỢT ĐỌC TURSO)
   if (!forceBypass && cached && isCacheFreshForVersion && now - cached.cachedAt < CACHE_TTL_MS) {
@@ -289,7 +291,7 @@ export default async function handler(req: any, res: any) {
       return res.status(304).end();
     }
 
-    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.setHeader('ETag', cached.etag);
     res.setHeader('X-Cache', 'HIT-SERVER-MEMORY');
     return res.status(200).json({
@@ -373,34 +375,65 @@ export default async function handler(req: any, res: any) {
       questions: [],
     };
 
-    // Gom toàn bộ câu hỏi từ các dòng JOIN
+    // Gom toàn bộ câu hỏi từ các dòng JOIN + nạp bổ sung các câu hỏi liên kết từ Ngân hàng/đề gộp qua questionIds
     let questions: any[] = [];
     const seenQIds = new Set<string>();
+    const questionsById = new Map<string, any>();
 
     for (const r of (result.rows as any[])) {
-      const qId = r.q_id;
+      const qId = r.q_id ? String(r.q_id) : '';
       if (qId && !seenQIds.has(qId)) {
         seenQIds.add(qId);
-        questions.push(mapQuestionRow(r, examId));
+        const mapped = mapQuestionRow(r, examId);
+        questions.push(mapped);
+        questionsById.set(qId, mapped);
       }
     }
 
-    // Fallback cho đề thi gộp (merged exams) sử dụng questionIds (1 query theo Primary Key IN)
-    if (questions.length === 0 && Array.isArray(examQuestionIds) && examQuestionIds.length > 0) {
-      const placeholders = examQuestionIds.map(() => '?').join(',');
-      try {
-        const qRes = await executeWithRetry(async () => {
-          return await db.execute({
-            sql: `SELECT * FROM exam_questions WHERE id IN (${placeholders})`,
-            args: examQuestionIds,
+    if (Array.isArray(examQuestionIds) && examQuestionIds.length > 0) {
+      const normalizedIds = examQuestionIds.map((id) => String(id || '').trim()).filter(Boolean);
+      const missingIds = normalizedIds.filter((qid) => !questionsById.has(qid));
+
+      if (missingIds.length > 0) {
+        try {
+          const placeholders = missingIds.map(() => '?').join(',');
+          const qRes = await executeWithRetry(async () => {
+            return await db.execute({
+              sql: `SELECT * FROM exam_questions WHERE id IN (${placeholders})`,
+              args: missingIds,
+            });
+          }, 2, 400);
+          (qRes.rows || []).forEach((r: any) => {
+            const mapped = mapQuestionRow(r, examId);
+            if (mapped.examId && mapped.examId !== examId) {
+              (mapped as any).isFromBank = true;
+            }
+            questionsById.set(String(mapped.id), mapped);
           });
-        }, 2, 400);
-        const byId = new Map<string, any>();
-        (qRes.rows || []).forEach((r: any) => {
-          byId.set(String(r.id), mapQuestionRow(r, examId));
-        });
-        questions = examQuestionIds.map((qid) => byId.get(qid)).filter(Boolean);
-      } catch {}
+        } catch {}
+
+        const stillMissingIds = missingIds.filter((qid) => !questionsById.has(qid));
+        if (stillMissingIds.length > 0) {
+          try {
+            const placeholders = stillMissingIds.map(() => '?').join(',');
+            const bankRes = await executeWithRetry(async () => {
+              return await db.execute({
+                sql: `SELECT * FROM question_bank WHERE id IN (${placeholders})`,
+                args: stillMissingIds,
+              });
+            }, 2, 400);
+            (bankRes.rows || []).forEach((r: any) => {
+              const mapped = mapQuestionRow(r, examId, true);
+              questionsById.set(String(mapped.id), mapped);
+            });
+          } catch {}
+        }
+      }
+
+      const orderedQuestions = normalizedIds.map((qid) => questionsById.get(qid)).filter(Boolean);
+      const orderedSet = new Set(orderedQuestions.map((q) => String(q.id)));
+      const trailingJoinQuestions = questions.filter((q) => !orderedSet.has(String(q.id)));
+      questions = [...orderedQuestions, ...trailingJoinQuestions];
     }
 
     examData.questions = questions;
@@ -416,7 +449,7 @@ export default async function handler(req: any, res: any) {
     });
     versionCache.set(examId, { updatedAt: examData.updatedAt, checkedAt: now });
 
-    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.setHeader('ETag', etag);
     res.setHeader('X-Cache', 'MISS-SAVED-TO-MEMORY');
     return res.status(200).json({

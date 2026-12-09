@@ -370,8 +370,9 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
       }
       setIsEditorOpen(false);
       setEditingExam(null);
-    } catch {
+    } catch (err) {
       showToast('Có lỗi xảy ra khi lưu đề thi. Vui lòng thử lại!', 'error');
+      throw err;
     }
   };
 

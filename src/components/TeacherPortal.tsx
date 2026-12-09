@@ -795,6 +795,7 @@ NOTIFY pgrst, 'reload schema';`;
   // ================= 2. QUẢN LÝ ĐỀ THI VỚI 7 DẠNG CÂU HỎI =================
   const handleOpenCreateExam = () => {
     setEditingExamId(null);
+    setEditingExamFull(null);
     setExamTitle('');
     setExamSubject(teacher.subjects || 'Công nghệ Thông tin');
     setExamDuration(45);
@@ -3680,8 +3681,9 @@ NOTIFY pgrst, 'reload schema';`;
           teacherSubjects={teacher.subjects}
           existingSubjects={Array.from(new Set(exams.map((e) => e.subject?.trim()).filter(Boolean)))}
           onSave={async (examData) => {
-            if (editingExamId) {
-              await updateExam(editingExamId, examData);
+            const targetExamId = editingExamId || editingExamFull?.id;
+            if (targetExamId) {
+              await updateExam(targetExamId, examData);
               if (isMissingQuestionsColumn) {
                 showToast(`Đã lưu đề thi "${examData.title}". Lưu ý: Turso chưa có cột questions, hãy xem bảng vàng để bổ sung cột!`, 'warning');
               } else {

@@ -55,6 +55,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [securityNotice, setSecurityNotice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
 
@@ -66,6 +67,91 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       setRememberMe(true);
     }
   }, []);
+
+  // Chặn phím F11, F12, Alt, Ctrl, Meta/Win, PrintScreen, phím F1-F12 và chuột phải ngay tại màn hình đăng nhập
+  useEffect(() => {
+    let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+    const triggerKeyNotice = (label: string) => {
+      setSecurityNotice(
+        lang === 'vi'
+          ? `Phím/thao tác ${label} đã bị khóa để bảo vệ cổng đăng nhập!`
+          : `Restricted key/action (${label}) is blocked on the login screen!`
+      );
+      if (noticeTimer) clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => setSecurityNotice(null), 3500);
+    };
+
+    const getBlockedReason = (e: KeyboardEvent): string | null => {
+      const key = e.key || '';
+      const code = e.code || '';
+      const keyCode = e.keyCode || 0;
+
+      if (key === 'F11' || code === 'F11' || keyCode === 122) return 'F11';
+      if (key === 'F12' || code === 'F12' || keyCode === 123) return 'F12';
+      if (/^F([1-9]|1[0-2])$/i.test(key) || /^F([1-9]|1[0-2])$/i.test(code) || (keyCode >= 112 && keyCode <= 123)) {
+        return key.toUpperCase() || 'F1-F12';
+      }
+      if (key === 'Alt' || key === 'AltGraph' || code === 'AltLeft' || code === 'AltRight' || e.altKey || keyCode === 18) {
+        return 'Alt';
+      }
+      if (key === 'Control' || code === 'ControlLeft' || code === 'ControlRight' || e.ctrlKey || keyCode === 17) {
+        return 'Ctrl';
+      }
+      if (key === 'Meta' || key === 'OS' || code === 'MetaLeft' || code === 'MetaRight' || e.metaKey || keyCode === 91 || keyCode === 92) {
+        return 'Windows / Meta';
+      }
+      if (key === 'PrintScreen' || code === 'PrintScreen' || keyCode === 44) {
+        return 'PrintScreen';
+      }
+      if (key === 'ContextMenu' || code === 'ContextMenu' || keyCode === 93) {
+        return 'ContextMenu';
+      }
+      if (key === 'Escape' || code === 'Escape' || keyCode === 27) {
+        if (document.fullscreenElement) return 'ESC';
+      }
+      return null;
+    };
+
+    const handleBlockedKeyDown = (e: KeyboardEvent) => {
+      const reason = getBlockedReason(e);
+      if (reason) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
+        triggerKeyNotice(reason);
+        return false;
+      }
+    };
+
+    const handleBlockedKeyUp = (e: KeyboardEvent) => {
+      const reason = getBlockedReason(e);
+      if (reason) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
+        return false;
+      }
+    };
+
+    const handleBlockedContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+      triggerKeyNotice(lang === 'vi' ? 'Chuột phải' : 'Right-Click');
+      return false;
+    };
+
+    window.addEventListener('keydown', handleBlockedKeyDown, { capture: true, passive: false });
+    window.addEventListener('keyup', handleBlockedKeyUp, { capture: true, passive: false });
+    window.addEventListener('contextmenu', handleBlockedContextMenu, { capture: true, passive: false });
+
+    return () => {
+      if (noticeTimer) clearTimeout(noticeTimer);
+      window.removeEventListener('keydown', handleBlockedKeyDown, { capture: true });
+      window.removeEventListener('keyup', handleBlockedKeyUp, { capture: true });
+      window.removeEventListener('contextmenu', handleBlockedContextMenu, { capture: true });
+    };
+  }, [lang]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -439,6 +525,19 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       ✕
                     </button>
                   )}
+                </div>
+              )}
+
+              {/* Blocked Key Security Alert Message */}
+              {securityNotice && (
+                <div
+                  role="status"
+                  className="p-3 bg-rose-950/60 border border-rose-500/50 rounded-xl flex items-center gap-2.5 text-rose-200 animate-in fade-in duration-150 shadow-md shadow-rose-950/20"
+                >
+                  <LockKeyhole className="w-4 h-4 text-rose-400 shrink-0" />
+                  <div className="text-xs font-semibold leading-relaxed">
+                    {securityNotice}
+                  </div>
                 </div>
               )}
 

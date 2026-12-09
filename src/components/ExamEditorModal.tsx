@@ -292,18 +292,22 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isBankModalOpen, setIsBankModalOpen] = useState(false);
 
-  // Xử lý chọn câu hỏi từ Ngân hàng câu hỏi (tạo ID mới để không xung đột & không chiếm dòng của đề gốc)
+  // Xử lý chọn câu hỏi từ Ngân hàng câu hỏi: giữ nguyên ID gốc để liên kết trực tiếp, KHÔNG tạo câu hỏi mới vào CSDL
   const handleSelectFromBank = (newQuestions: ExamQuestion[]) => {
     if (!newQuestions || newQuestions.length === 0) return;
     const currentCount = questions.length;
-    const existingTitles = new Set(questions.map((q) => (q.title || '').trim()));
-    const baseTs = Date.now();
+    const existingIds = new Set(questions.map((q) => String(q.id || '').trim()).filter(Boolean));
+    const existingTitles = new Set(questions.map((q) => (q.title || '').trim().toLowerCase()).filter(Boolean));
     const toAdd = newQuestions
-      .filter((q) => !existingTitles.has((q.title || '').trim()))
-      .map((q, idx) => ({
+      .filter((q) => {
+        const qId = String(q.id || '').trim();
+        const qTitle = (q.title || '').trim().toLowerCase();
+        return (!qId || !existingIds.has(qId)) && (!qTitle || !existingTitles.has(qTitle));
+      })
+      .map((q) => ({
         ...JSON.parse(JSON.stringify(q)),
-        id: `q_${baseTs}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-        examId: initialExam?.id,
+        id: q.id,
+        isFromBank: true,
       }));
     if (toAdd.length === 0) return;
     setQuestions((prev) => [...prev, ...toAdd]);
@@ -523,6 +527,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     const clone: ExamQuestion = {
       ...JSON.parse(JSON.stringify(target)),
       id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      examId: initialExam?.id,
+      isFromBank: false,
+      sourceExamId: undefined,
+      sourceExamTitle: undefined,
       title: `${target.title} (Bản sao)`,
     };
     const updated = [...questions.slice(0, index + 1), clone, ...questions.slice(index + 1)];
@@ -2655,6 +2663,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
         isOpen={isBankModalOpen}
         onClose={() => setIsBankModalOpen(false)}
         onSelectQuestions={handleSelectFromBank}
+        currentExamQuestionIds={questions.map((q) => q.id)}
         currentExamQuestionTitles={questions.map((q) => q.title)}
         defaultSubject={subject}
       />

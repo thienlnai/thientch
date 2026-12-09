@@ -1,11 +1,23 @@
 {
-  "rewrites": [
+  "headers": [
     {
-      "source": "/google(.*)\\.html",
-      "destination": "/google$1.html"
+      "source": "/sitemap.xml",
+      "headers": [
+        { "key": "Content-Type", "value": "application/xml; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
     },
     {
-      "source": "/((?!google.*\\.html).*)",
+      "source": "/robots.txt",
+      "headers": [
+        { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/((?!api/|robots\\.txt$|sitemap\\.xml$|favicon\\.svg$|thientch_logo\\.svg$|og-image\\.jpg$).*)",
       "destination": "/index.html"
     }
   ]

@@ -33,6 +33,7 @@ interface QuestionBankModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelectQuestions?: (questions: ExamQuestion[]) => void;
+  currentExamQuestionIds?: string[];
   currentExamQuestionTitles?: string[];
   defaultSubject?: string;
   isAdmin?: boolean;
@@ -42,6 +43,7 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
   isOpen,
   onClose,
   onSelectQuestions,
+  currentExamQuestionIds = [],
   currentExamQuestionTitles = [],
   defaultSubject = 'all',
   isAdmin = false,
@@ -88,7 +90,11 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
     }
   }, [isOpen, defaultSubject]);
 
-  // Set of titles already present in the exam
+  // Set of IDs and titles already present in the exam
+  const existingIdSet = useMemo(() => {
+    return new Set(currentExamQuestionIds.map((id) => String(id || '').trim()).filter(Boolean));
+  }, [currentExamQuestionIds]);
+
   const existingTitleSet = useMemo(() => {
     return new Set(currentExamQuestionTitles.map((t) => (t || '').trim().toLowerCase()));
   }, [currentExamQuestionTitles]);
@@ -167,6 +173,7 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
       .map((q) => ({
         ...q,
         id: q.id,
+        isFromBank: true,
       }));
 
     onSelectQuestions(selectedQuestions);
@@ -397,7 +404,9 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
           {filteredQuestions.map((q, idx) => {
             const isSelected = selectedIds.has(q.id);
             const isExpanded = expandedId === q.id;
-            const isAlreadyInExam = existingTitleSet.has((q.title || '').trim().toLowerCase());
+            const isAlreadyInExam =
+              existingIdSet.has(String(q.id || '').trim()) ||
+              existingTitleSet.has((q.title || '').trim().toLowerCase());
             const typeInfo = getTypeLabel(q.type);
 
             return (

@@ -32,7 +32,7 @@ import {
   FileQuestion,
   Maximize
 } from 'lucide-react';
-import { addExamSubmission, getExamWithQuestions } from '../services/dbService.ts';
+import { addExamSubmission, getExamWithQuestions, syncSingleExamVersion, checkForExamUpdates } from '../services/dbService.ts';
 import { 
   isExamVisibleToGrade, 
   getClassGradeNumber, 
@@ -100,7 +100,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       latestMeta.title !== takingExam.title ||
       latestMeta.durationMinutes !== takingExam.durationMinutes ||
       latestMeta.passingScore !== takingExam.passingScore ||
-      latestMeta.totalScore !== takingExam.totalScore;
+      latestMeta.totalScore !== takingExam.totalScore ||
+      latestMeta.allowReviewAnswers !== takingExam.allowReviewAnswers ||
+      latestMeta.requiredPassCount !== takingExam.requiredPassCount ||
+      JSON.stringify(latestMeta.questionIds || []) !== JSON.stringify(takingExam.questionIds || []);
 
     if (!hasNewerVersion) return;
 
@@ -111,7 +114,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       return;
     }
 
-    getExamWithQuestions(takingExam.id, false)
+    getExamWithQuestions(takingExam.id, true)
       .then((freshExam) => {
         if (cancelled || !freshExam || !freshExam.questions?.length) return;
         setTakingExam(freshExam);
@@ -122,7 +125,58 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [exams, takingExam?.id, takingExam?.updatedAt]);
+  }, [
+    exams,
+    takingExam?.id,
+    takingExam?.updatedAt,
+    takingExam?.title,
+    takingExam?.durationMinutes,
+    takingExam?.passingScore,
+    takingExam?.totalScore,
+    takingExam?.allowReviewAnswers,
+    takingExam?.requiredPassCount,
+  ]);
+
+  // Kiểm tra phiên bản đề thi mỗi 4 giây & khi quay lại tab trong lúc học sinh đang mở bài thi
+  useEffect(() => {
+    const activeExamId = takingExam?.id;
+    if (!activeExamId) return;
+
+    let active = true;
+    const currentUpdatedAt = takingExam?.updatedAt;
+
+    const syncActiveExam = async () => {
+      if (!active || (typeof document !== 'undefined' && document.hidden)) return;
+      try {
+        const [freshExam] = await Promise.all([
+          syncSingleExamVersion(activeExamId, currentUpdatedAt),
+          checkForExamUpdates(),
+        ]);
+        if (!active) return;
+        if (freshExam && freshExam.questions && freshExam.questions.length > 0) {
+          setTakingExam(freshExam);
+          showToast(`Đề thi "${freshExam.title}" vừa được giáo viên cập nhật!`);
+        }
+      } catch {}
+    };
+
+    const intervalId = window.setInterval(syncActiveExam, 4000);
+    const handleVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        syncActiveExam();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [takingExam?.id, takingExam?.updatedAt]);
 
   const handlePortalLogout = () => {
     onLogout();
@@ -190,7 +244,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // - Thuộc lớp học sinh hoặc do GV phân công tạo ra
   // - status === 'published' (Đang hiện)
   const availableExams = useMemo(() => {
-    return exams.filter((ex) => {
+    const visible = exams.filter((ex) => {
       // 1. Chỉ hiện đề đang ở trạng thái Published (Hiện)
       if (ex.status !== 'published') return false;
 
@@ -209,6 +263,35 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
       return isTargetClass || isAssignedTeacherCreator;
     });
+
+    const getExamTimestamp = (ex: Exam) => ex.updatedAt || ex.createdAt || '';
+
+    // Pass 1: Loại bỏ trùng lặp theo ID đề thi (giữ bản mới nhất)
+    const byIdMap = new Map<string, Exam>();
+    for (const ex of visible) {
+      const existing = byIdMap.get(ex.id);
+      if (!existing || getExamTimestamp(ex) >= getExamTimestamp(existing)) {
+        byIdMap.set(ex.id, ex);
+      }
+    }
+
+    // Pass 2: Loại bỏ các đề thi trùng lặp y hệt nhau từ CSDL cũ (cùng tiêu đề, môn, người tạo, thời gian, bộ câu hỏi)
+    const bySignatureMap = new Map<string, Exam>();
+    for (const ex of byIdMap.values()) {
+      const sig = [
+        (ex.title || '').trim().toLowerCase(),
+        (ex.subject || '').trim().toLowerCase(),
+        (ex.creatorId || '').trim().toLowerCase(),
+        String(ex.durationMinutes || 0),
+        JSON.stringify(ex.questionIds || []),
+      ].join('||');
+      const existing = bySignatureMap.get(sig);
+      if (!existing || getExamTimestamp(ex) >= getExamTimestamp(existing)) {
+        bySignatureMap.set(sig, ex);
+      }
+    }
+
+    return Array.from(bySignatureMap.values());
   }, [exams, student.classId, studentClass, assignedTeacherIds, assignedTeacherUsernames]);
 
   // Lịch sử bài làm của học sinh này

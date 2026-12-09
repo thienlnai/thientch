@@ -6,7 +6,7 @@ interface TopEdgeSecurityGuardProps {
 }
 
 const INTERACTIVE_SELECTOR =
-  'button, a, input, select, textarea, label, [role="button"], [contenteditable="true"], [data-allow-top-edge="true"]';
+  'button, a, input, select, textarea, label, option, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="checkbox"], [role="switch"], [contenteditable="true"], [data-allow-top-edge="true"], canvas, svg, .cursor-pointer';
 
 function isInteractiveElement(target: EventTarget | null): boolean {
   if (!target || typeof (target as HTMLElement).closest !== 'function') return false;
@@ -15,9 +15,9 @@ function isInteractiveElement(target: EventTarget | null): boolean {
 
 /**
  * TopEdgeSecurityGuard
- * Vùng bảo vệ mép trên bao phủ toàn bộ chiều ngang cạnh trên màn hình (Chiều cao: 50px).
+ * Vùng bảo vệ mép trên bao phủ toàn bộ chiều ngang cạnh trên màn hình (Chiều cao: 300px).
  * Ngăn chặn trình duyệt Chromium/Chrome/Edge hiển thị bong bóng / nút X màu đen khi rê chuột lên mép trên,
- * đồng thời giữ nguyên khả năng bấm các nút điều khiển hợp lệ trong thanh tiêu đề ứng dụng.
+ * đồng thời giữ nguyên khả năng bấm các nút điều khiển hợp lệ trong ứng dụng.
  */
 export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
   className = '',
@@ -25,10 +25,10 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
 }) => {
   const [isHovered, setIsHovered] = useState(false);
 
-  // Capture-phase event listeners to intercept mouse and pointer interactions in the 50px top edge zone
+  // Capture-phase event listeners to intercept mouse and pointer interactions in the 300px top edge zone
   useEffect(() => {
     const handleTopMove = (e: MouseEvent | PointerEvent) => {
-      if (e.clientY <= 50) {
+      if (e.clientY <= 300) {
         const interactive = e.clientY > 10 && isInteractiveElement(e.target);
         if (!interactive) {
           e.preventDefault();
@@ -47,7 +47,7 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
     };
 
     const handleTopClick = (e: MouseEvent) => {
-      if (e.clientY <= 50) {
+      if (e.clientY <= 300) {
         const interactive = e.clientY > 10 && isInteractiveElement(e.target);
         if (!interactive) {
           e.preventDefault();
@@ -88,10 +88,10 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
 
   return (
     <>
-      {/* VÙNG BẢO VỆ CẠNH TRÊN (50px TOÀN BỘ CHIỀU NGANG MÀN HÌNH) */}
+      {/* VÙNG BẢO VỆ CẠNH TRÊN (300px TOÀN BỘ CHIỀU NGANG MÀN HÌNH) */}
       <div
         data-top-edge-guard="true"
-        className={`fixed top-0 left-0 right-0 w-full h-[50px] z-[9999999] pointer-events-none select-none cursor-default touch-none ${className}`}
+        className={`fixed top-0 left-0 right-0 w-full h-[300px] z-[9999999] pointer-events-none select-none cursor-default touch-none ${className}`}
         style={{
           zIndex: 9999999,
           pointerEvents: 'none',
@@ -101,7 +101,7 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
           left: 0,
           right: 0,
           width: '100%',
-          height: '50px',
+          height: '300px',
         }}
       >
         {/* Lớp khóa cứng tuyệt đối 10px sát mép trên cùng */}

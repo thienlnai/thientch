@@ -756,6 +756,8 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
       initialExamProp.durationMinutes !== exam.durationMinutes ||
       initialExamProp.passingScore !== exam.passingScore ||
       initialExamProp.totalScore !== exam.totalScore ||
+      initialExamProp.allowReviewAnswers !== exam.allowReviewAnswers ||
+      initialExamProp.requiredPassCount !== exam.requiredPassCount ||
       (initialExamProp.questions?.length || 0) !== (exam.questions?.length || 0);
 
     if (!versionChanged) return;
@@ -794,9 +796,69 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
               const addedOpts = updatedQ.options.filter((o) => !preservedIds.has(o.id));
               nextOptions = [...preservedOpts, ...addedOpts];
             }
+
+            let nextMatchingPairs = updatedQ.matchingPairs;
+            let nextShuffledRightPairs = updatedQ.shuffledRightPairs;
+            if (updatedQ.type === 'matching' && updatedQ.matchingPairs) {
+              const updatedPairMap = new Map(updatedQ.matchingPairs.map((p) => [p.id, p]));
+              if (oldQ.matchingPairs) {
+                const preservedLeft = oldQ.matchingPairs
+                  .map((p) => updatedPairMap.get(p.id))
+                  .filter(Boolean) as NonNullable<ExamQuestion['matchingPairs']>;
+                const preservedLeftIds = new Set(preservedLeft.map((p) => p.id));
+                const addedPairs = updatedQ.matchingPairs.filter((p) => !preservedLeftIds.has(p.id));
+                nextMatchingPairs = [...preservedLeft, ...addedPairs];
+              }
+              if (oldQ.shuffledRightPairs && oldQ.shuffledRightPairs.length > 0) {
+                const preservedRight = oldQ.shuffledRightPairs
+                  .map((p) => updatedPairMap.get(p.id))
+                  .filter(Boolean) as NonNullable<ExamQuestion['matchingPairs']>;
+                const preservedRightIds = new Set(preservedRight.map((p) => p.id));
+                const addedRight = updatedQ.matchingPairs.filter((p) => !preservedRightIds.has(p.id));
+                nextShuffledRightPairs = [...preservedRight, ...addedRight];
+              } else {
+                const tempShuffled = shuffleExamQuestionsAndOptions(
+                  [{ ...updatedQ, matchingPairs: nextMatchingPairs }],
+                  false,
+                  0
+                );
+                nextShuffledRightPairs = tempShuffled[0]?.shuffledRightPairs || nextMatchingPairs;
+              }
+            }
+
+            let nextOrderingItems = updatedQ.orderingItems;
+            if (updatedQ.type === 'ordering' && oldQ.orderingItems && updatedQ.orderingItems) {
+              const updatedOrdMap = new Map(updatedQ.orderingItems.map((it) => [it.id, it]));
+              const preservedOrd = oldQ.orderingItems
+                .map((it) => updatedOrdMap.get(it.id))
+                .filter(Boolean) as NonNullable<ExamQuestion['orderingItems']>;
+              const preservedOrdIds = new Set(preservedOrd.map((it) => it.id));
+              const addedOrd = updatedQ.orderingItems.filter((it) => !preservedOrdIds.has(it.id));
+              nextOrderingItems = [...preservedOrd, ...addedOrd];
+            }
+
+            let nextTfStatements = updatedQ.tfStatements;
+            if (updatedQ.type === 'true_false' && oldQ.tfStatements && updatedQ.tfStatements) {
+              const updatedTfMap = new Map(updatedQ.tfStatements.map((s) => [s.id, s]));
+              const preservedTf = oldQ.tfStatements
+                .map((s) => updatedTfMap.get(s.id))
+                .filter(Boolean) as NonNullable<ExamQuestion['tfStatements']>;
+              const preservedTfIds = new Set(preservedTf.map((s) => s.id));
+              const addedTf = updatedQ.tfStatements.filter((s) => !preservedTfIds.has(s.id));
+              nextTfStatements = [...preservedTf, ...addedTf];
+            }
+
             mergedExisting.push({
               ...updatedQ,
               options: nextOptions,
+              matchingPairs: nextMatchingPairs,
+              shuffledRightPairs: nextShuffledRightPairs,
+              orderingItems: nextOrderingItems,
+              tfStatements: nextTfStatements,
+              shuffledTfColumns:
+                updatedQ.type === 'true_false'
+                  ? oldQ.shuffledTfColumns || updatedQ.shuffledTfColumns
+                  : updatedQ.shuffledTfColumns,
             });
           } else {
             mergedExisting.push(updatedQ);

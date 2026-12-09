@@ -165,6 +165,7 @@ export interface ExamQuestion {
   fillBlankItems?: FillBlankItem[];
 
   // Thuộc tính nguồn gốc & Ngân hàng câu hỏi (Question Bank)
+  isFromBank?: boolean;
   sourceExamId?: string;
   sourceExamTitle?: string;
   subject?: string;
