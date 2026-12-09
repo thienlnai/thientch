@@ -1281,7 +1281,7 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                     </div>
 
                     {/* Question Title */}
-                    <p className="font-bold text-slate-900 text-sm leading-relaxed">
+                    <p className="font-bold text-slate-900 text-sm leading-relaxed whitespace-pre-wrap break-words">
                       {q.title}
                     </p>
 
@@ -1317,7 +1317,7 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                               }`}>
                                 {isCorrect ? '✓' : ''}
                               </span>
-                              {opt.text && <span>{opt.text}</span>}
+                              {opt.text && <span className="whitespace-pre-wrap break-words">{opt.text}</span>}
                               {opt.imageUrl && (
                                 <img
                                   src={opt.imageUrl}
@@ -1355,7 +1355,7 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                               }`}>
                                 {isCorrect ? '✓' : ''}
                               </span>
-                              {opt.text && <span>{opt.text}</span>}
+                              {opt.text && <span className="whitespace-pre-wrap break-words">{opt.text}</span>}
                               {opt.imageUrl && (
                                 <img
                                   src={opt.imageUrl}
@@ -1431,7 +1431,7 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                           <tbody className="divide-y divide-slate-100">
                             {q.tfStatements.map((tf, tfIdx) => (
                               <tr key={tfIdx}>
-                                <td className="py-2 text-slate-800">{tf.statement}</td>
+                                <td className="py-2 text-slate-800 whitespace-pre-wrap break-words">{tf.statement}</td>
                                 <td className="py-2 text-right">
                                   <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${
                                     tf.isTrue ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
@@ -1959,7 +1959,7 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                 {examToPrint.questions && examToPrint.questions.length > 0 ? (
                   examToPrint.questions.map((q, idx) => (
                     <div key={idx} className="space-y-1.5 pb-3 border-b border-slate-100">
-                      <div className="font-bold text-slate-900">
+                      <div className="font-bold text-slate-900 whitespace-pre-wrap break-words">
                         Câu {idx + 1}: {q.title}
                       </div>
 
@@ -1977,7 +1977,7 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                                 }`}
                               >
                                 <span>{String.fromCharCode(65 + optIdx)}. </span>
-                                <span>{opt.text}</span>
+                                <span className="whitespace-pre-wrap break-words">{opt.text}</span>
                                 {printIncludeAnswers && isCorrect && <span> (ĐÚNG)</span>}
                               </div>
                             );
@@ -1986,7 +1986,7 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                       )}
 
                       {printIncludeAnswers && q.explanation && (
-                        <p className="text-[11px] text-slate-600 italic pl-3 pt-0.5">
+                        <p className="text-[11px] text-slate-600 italic pl-3 pt-0.5 whitespace-pre-wrap break-words">
                           * Giải thích: {q.explanation}
                         </p>
                       )}

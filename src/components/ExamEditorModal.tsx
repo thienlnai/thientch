@@ -1479,15 +1479,20 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
 
                     {/* SECTION 1: NỘI DUNG CÂU HỎI (TEXT) */}
                     <div className="space-y-1.5">
-                      <label className="block text-xs font-bold text-slate-800">
-                        Nội Dung Câu Hỏi (Văn Bản Đề Bài) <span className="text-red-500">*</span>
-                      </label>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-slate-800">
+                          Nội Dung Câu Hỏi (Văn Bản Đề Bài) <span className="text-red-500">*</span>
+                        </label>
+                        <span className="text-[11px] font-medium text-indigo-600">
+                          Nhấn Enter để xuống dòng (đề thi học sinh sẽ giữ nguyên định dạng xuống dòng)
+                        </span>
+                      </div>
                       <textarea
-                        rows={3}
+                        rows={4}
                         value={question.title}
                         onChange={(e) => updateQuestion(qIdx, { title: e.target.value })}
-                        placeholder="Nhập nội dung câu hỏi tại đây..."
-                        className="w-full p-4 rounded-2xl border border-slate-300 text-sm font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50/50 focus:bg-white transition-all leading-relaxed"
+                        placeholder="Nhập nội dung câu hỏi tại đây (có thể nhấn Enter để xuống dòng)..."
+                        className="w-full p-4 rounded-2xl border border-slate-300 text-sm font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50/50 focus:bg-white transition-all leading-relaxed resize-y whitespace-pre-wrap"
                       />
                     </div>
 
@@ -1713,9 +1718,9 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     )}
                                   </label>
 
-                                  {/* Text phương án */}
-                                  <input
-                                    type="text"
+                                  {/* Text phương án (hỗ trợ xuống dòng bằng Enter) */}
+                                  <textarea
+                                    rows={1}
                                     value={opt.text}
                                     onChange={(e) => {
                                       const updatedOpts = [...(question.options || [])];
@@ -1723,7 +1728,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                       updateQuestion(qIdx, { options: updatedOpts });
                                     }}
                                     placeholder={`Nội dung phương án ${charLabel}...`}
-                                    className="flex-1 px-3.5 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-indigo-500"
+                                    className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-indigo-500 resize-y min-h-[38px] leading-relaxed"
                                   />
 
                                   {/* Upload ảnh bổ trợ cho phương án */}
@@ -1865,9 +1870,9 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     </span>
                                   </label>
 
-                                  {/* Text phương án */}
-                                  <input
-                                    type="text"
+                                  {/* Text phương án (hỗ trợ xuống dòng bằng Enter) */}
+                                  <textarea
+                                    rows={1}
                                     value={opt.text}
                                     onChange={(e) => {
                                       const updatedOpts = [...(question.options || [])];
@@ -1875,7 +1880,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                       updateQuestion(qIdx, { options: updatedOpts });
                                     }}
                                     placeholder={`Nội dung phương án ${charLabel}...`}
-                                    className="flex-1 px-3.5 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-indigo-500"
+                                    className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-indigo-500 resize-y min-h-[38px] leading-relaxed"
                                   />
 
                                   {/* Ảnh phương án */}
@@ -2018,8 +2023,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                   </div>
 
                                   {/* Text cột trái */}
-                                  <input
-                                    type="text"
+                                  <textarea
+                                    rows={2}
                                     value={pair.leftText}
                                     onChange={(e) => {
                                       const updated = [...(question.matchingPairs || [])];
@@ -2027,7 +2032,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                       updateQuestion(qIdx, { matchingPairs: updated });
                                     }}
                                     placeholder="Nội dung chữ vế trái (ví dụ: CPU, DNS...)..."
-                                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white resize-y leading-relaxed"
                                   />
 
                                   {/* Preview ảnh cột trái nếu có */}
@@ -2077,8 +2082,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     )}
                                   </div>
 
-                                  <input
-                                    type="text"
+                                  <textarea
+                                    rows={2}
                                     value={pair.rightText}
                                     onChange={(e) => {
                                       const updated = [...(question.matchingPairs || [])];
@@ -2086,7 +2091,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                       updateQuestion(qIdx, { matchingPairs: updated });
                                     }}
                                     placeholder="Nội dung định nghĩa / giải nghĩa vế phải..."
-                                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white resize-y leading-relaxed"
                                   />
                                 </div>
                               </div>
@@ -2133,8 +2138,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                 <span className="w-7 h-7 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center font-bold text-xs font-mono shrink-0">
                                   {idx + 1}
                                 </span>
-                                <input
-                                  type="text"
+                                <textarea
+                                  rows={1}
                                   value={item.text}
                                   onChange={(e) => {
                                     const updated = [...(question.orderingItems || [])];
@@ -2142,7 +2147,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     updateQuestion(qIdx, { orderingItems: updated });
                                   }}
                                   placeholder={`Nội dung bước ${idx + 1}...`}
-                                  className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold"
+                                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold resize-y min-h-[38px] leading-relaxed"
                                 />
                                 {(question.orderingItems || []).length > 2 && (
                                   <button
@@ -2221,8 +2226,8 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                 key={st.id}
                                 className="p-3 bg-white rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs"
                               >
-                                <input
-                                  type="text"
+                                <textarea
+                                  rows={1}
                                   value={st.statement}
                                   onChange={(e) => {
                                     const updated = [...(question.tfStatements || [])];
@@ -2230,7 +2235,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     updateQuestion(qIdx, { tfStatements: updated });
                                   }}
                                   placeholder={`Nội dung nhận định ${idx + 1}...`}
-                                  className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 font-semibold"
+                                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 font-semibold resize-y min-h-[38px] leading-relaxed"
                                 />
 
                                 <div className="flex items-center gap-2 shrink-0">
@@ -2348,7 +2353,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                               value={question.fillBlankTemplate || ''}
                               onChange={(e) => updateQuestion(qIdx, { fillBlankTemplate: e.target.value })}
                               placeholder="Ví dụ: Trong mô hình TCP/IP, cổng 80 được sử dụng cho giao thức [b1], còn cổng 443 dùng cho giao thức [b2]..."
-                              className="w-full p-3 rounded-2xl border border-slate-300 text-xs font-mono font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50 focus:bg-white"
+                              className="w-full p-3 rounded-2xl border border-slate-300 text-xs font-mono font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50 focus:bg-white resize-y leading-relaxed"
                             />
                           </div>
 
@@ -2457,7 +2462,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                         value={question.explanation || ''}
                         onChange={(e) => updateQuestion(qIdx, { explanation: e.target.value })}
                         placeholder="Nhập giải thích vì sao đáp án này là đúng..."
-                        className="w-full p-3 rounded-2xl border border-slate-300 text-xs text-slate-700 font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50/60 focus:bg-white transition-all"
+                        className="w-full p-3 rounded-2xl border border-slate-300 text-xs text-slate-700 font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50/60 focus:bg-white transition-all resize-y leading-relaxed"
                       />
                     </div>
                   </div>

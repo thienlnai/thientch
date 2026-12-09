@@ -477,7 +477,7 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
                       )}
                     </div>
 
-                    <h4 className="text-xs sm:text-sm font-bold text-slate-800 leading-snug">
+                    <h4 className="text-xs sm:text-sm font-bold text-slate-800 leading-snug whitespace-pre-wrap break-words">
                       {q.title || 'Câu hỏi chưa đặt tiêu đề'}
                     </h4>
 

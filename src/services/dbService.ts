@@ -29,6 +29,10 @@ import {
   ExamQuestion,
 } from '../types/index.ts';
 import { processQuestionsImagesForStorage } from './storageService.ts';
+import {
+  sortClassesAlphabetically,
+  sortStudentsAlphabetically,
+} from '../utils/studentHelper.ts';
 
 // Initial admin password required specifically by the user: 8653564@Thien
 export const INITIAL_ADMIN_PASSWORD = '8653564@Thien';
@@ -195,8 +199,8 @@ function isSharedBankQuestion(q: ExamQuestion, targetExamId: string): boolean {
 }
 
 let localSchools: School[] = getInitialData(STORAGE_KEYS.schools, []);
-let localClasses: SchoolClass[] = getInitialData(STORAGE_KEYS.classes, []);
-let localStudents: Student[] = getInitialData(STORAGE_KEYS.students, []);
+let localClasses: SchoolClass[] = sortClassesAlphabetically(getInitialData(STORAGE_KEYS.classes, []));
+let localStudents: Student[] = sortStudentsAlphabetically(getInitialData(STORAGE_KEYS.students, []));
 let localUsers: UserAccount[] = getInitialData(STORAGE_KEYS.users, []);
 let localExams: Exam[] = dedupeExamsList(getInitialData(STORAGE_KEYS.exams, []));
 let localSubmissions: ExamSubmission[] = getInitialData(STORAGE_KEYS.submissions, []);
@@ -217,10 +221,12 @@ function notifySchools() {
   schoolListeners.forEach((fn) => fn([...localSchools]));
 }
 function notifyClasses() {
+  localClasses = sortClassesAlphabetically(localClasses);
   saveLocalData(STORAGE_KEYS.classes, localClasses);
   classListeners.forEach((fn) => fn([...localClasses]));
 }
 function notifyStudents() {
+  localStudents = sortStudentsAlphabetically(localStudents);
   saveLocalData(STORAGE_KEYS.students, localStudents);
   studentListeners.forEach((fn) => fn([...localStudents]));
 }
@@ -1689,7 +1695,7 @@ export function subscribeClasses(onUpdate: (classes: SchoolClass[]) => void) {
       try {
         const rows = await tursoQuery(`SELECT * FROM ${CLASSES_TABLE} ORDER BY createdAt DESC`);
         if (Array.isArray(rows)) {
-          localClasses = sortByCreatedAt(rows.map(normalizeClass));
+          localClasses = sortClassesAlphabetically(rows.map(normalizeClass));
           notifyClasses();
         }
       } catch (err) {
@@ -1717,7 +1723,7 @@ export function subscribeStudents(onUpdate: (students: Student[]) => void) {
       try {
         const rows = await tursoQuery(`SELECT * FROM ${STUDENTS_TABLE} ORDER BY createdAt DESC`);
         if (Array.isArray(rows)) {
-          localStudents = sortByCreatedAt(rows.map(normalizeStudent));
+          localStudents = sortStudentsAlphabetically(rows.map(normalizeStudent));
           notifyStudents();
         }
       } catch (err) {
@@ -2818,11 +2824,11 @@ export async function refreshAllDataFromSupabase(): Promise<{
       notifySchools();
     }
     if (Array.isArray(classes)) {
-      localClasses = sortByCreatedAt(classes.map(normalizeClass));
+      localClasses = sortClassesAlphabetically(classes.map(normalizeClass));
       notifyClasses();
     }
     if (Array.isArray(students)) {
-      localStudents = sortByCreatedAt(students.map(normalizeStudent));
+      localStudents = sortStudentsAlphabetically(students.map(normalizeStudent));
       notifyStudents();
     }
     if (Array.isArray(users)) {
@@ -2929,7 +2935,7 @@ export async function addClass(data: Omit<SchoolClass, 'id' | 'createdAt' | 'upd
     createdAt: now,
     updatedAt: now,
   };
-  localClasses = sortByCreatedAt([newClass, ...localClasses]);
+  localClasses = sortClassesAlphabetically([newClass, ...localClasses]);
   notifyClasses();
 
   if (isConfigured) {
@@ -2967,7 +2973,7 @@ export async function addStudent(data: Omit<Student, 'id' | 'createdAt' | 'updat
     createdAt: now,
     updatedAt: now,
   };
-  localStudents = sortByCreatedAt([newStudent, ...localStudents]);
+  localStudents = sortStudentsAlphabetically([newStudent, ...localStudents]);
   notifyStudents();
 
   if (isConfigured) {
@@ -3063,7 +3069,7 @@ export async function batchAddStudents(
     updatedAt: now,
   }));
 
-  localStudents = sortByCreatedAt([...newStudents, ...localStudents]);
+  localStudents = sortStudentsAlphabetically([...newStudents, ...localStudents]);
   notifyStudents();
 
   if (isConfigured) {

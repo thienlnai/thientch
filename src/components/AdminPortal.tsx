@@ -87,6 +87,10 @@ import {
   onMissingQuestionsColumn,
   syncAllExamQuestionsToSupabase
 } from '../services/dbService.ts';
+import {
+  sortClassesAlphabetically,
+  sortStudentsAlphabetically
+} from '../utils/studentHelper.ts';
 
 interface AdminPortalProps {
   currentUser: UserAccount;
@@ -418,26 +422,30 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }, [schools, schoolSearch]);
 
   const filteredClasses = useMemo(() => {
-    return classes.filter((c) => {
-      const matchSchool = classSchoolFilter === 'all' || c.schoolId === classSchoolFilter;
-      const matchSearch =
-        c.name.toLowerCase().includes(classSearch.toLowerCase()) ||
-        c.code.toLowerCase().includes(classSearch.toLowerCase()) ||
-        c.homeroomTeacher.toLowerCase().includes(classSearch.toLowerCase());
-      return matchSchool && matchSearch;
-    });
+    return sortClassesAlphabetically(
+      classes.filter((c) => {
+        const matchSchool = classSchoolFilter === 'all' || c.schoolId === classSchoolFilter;
+        const matchSearch =
+          c.name.toLowerCase().includes(classSearch.toLowerCase()) ||
+          c.code.toLowerCase().includes(classSearch.toLowerCase()) ||
+          c.homeroomTeacher.toLowerCase().includes(classSearch.toLowerCase());
+        return matchSchool && matchSearch;
+      })
+    );
   }, [classes, classSchoolFilter, classSearch]);
 
   const filteredStudents = useMemo(() => {
-    return students.filter((st) => {
-      const matchSchool = studentSchoolFilter === 'all' || st.schoolId === studentSchoolFilter;
-      const matchClass = studentClassFilter === 'all' || st.classId === studentClassFilter;
-      const matchSearch =
-        st.fullName.toLowerCase().includes(studentSearch.toLowerCase()) ||
-        st.studentCode.toLowerCase().includes(studentSearch.toLowerCase()) ||
-        st.username.toLowerCase().includes(studentSearch.toLowerCase());
-      return matchSchool && matchClass && matchSearch;
-    });
+    return sortStudentsAlphabetically(
+      students.filter((st) => {
+        const matchSchool = studentSchoolFilter === 'all' || st.schoolId === studentSchoolFilter;
+        const matchClass = studentClassFilter === 'all' || st.classId === studentClassFilter;
+        const matchSearch =
+          st.fullName.toLowerCase().includes(studentSearch.toLowerCase()) ||
+          st.studentCode.toLowerCase().includes(studentSearch.toLowerCase()) ||
+          st.username.toLowerCase().includes(studentSearch.toLowerCase());
+        return matchSchool && matchClass && matchSearch;
+      })
+    );
   }, [students, studentSchoolFilter, studentClassFilter, studentSearch]);
 
   const filteredUsers = useMemo(() => {
@@ -2276,9 +2284,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
                                 const schoolGroups = Array.from(teacherAssignedSchoolIds).map((sid) => {
                                   const sch = schoolMap.get(sid);
-                                  const schClasses = (u.classIds || [])
-                                    .map((cid) => classMap.get(cid))
-                                    .filter((c): c is SchoolClass => Boolean(c && c.schoolId === sid));
+                                  const schClasses = sortClassesAlphabetically(
+                                    (u.classIds || [])
+                                      .map((cid) => classMap.get(cid))
+                                      .filter((c): c is SchoolClass => Boolean(c && c.schoolId === sid))
+                                  );
                                   return {
                                     schoolId: sid,
                                     schoolName: sch?.name || `Trường (${sid})`,

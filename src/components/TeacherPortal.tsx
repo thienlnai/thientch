@@ -79,7 +79,9 @@ import {
   generateStudentCredentials, 
   parseExcelOrCsvText,
   formatGradeLabel,
-  extractGradeNumber
+  extractGradeNumber,
+  sortClassesAlphabetically,
+  sortStudentsAlphabetically
 } from '../utils/studentHelper.ts';
 import { HotspotCanvas } from './HotspotCanvas.tsx';
 import { ExamTakingModal } from './ExamTakingModal.tsx';
@@ -133,11 +135,13 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
       teacher.schoolIds.forEach((id: string) => teacherSchoolIdSet.add(id));
     }
 
-    return classes.filter(
-      (c) =>
-        teacherClassIds.has(c.id) ||
-        (c.homeroomTeacher && c.homeroomTeacher.trim().toLowerCase() === teacherNameClean) ||
-        (!hasExplicitClasses && c.schoolId && teacherSchoolIdSet.has(c.schoolId))
+    return sortClassesAlphabetically(
+      classes.filter(
+        (c) =>
+          teacherClassIds.has(c.id) ||
+          (c.homeroomTeacher && c.homeroomTeacher.trim().toLowerCase() === teacherNameClean) ||
+          (!hasExplicitClasses && c.schoolId && teacherSchoolIdSet.has(c.schoolId))
+      )
     );
   }, [classes, teacher.classIds, teacher.fullName, teacher.schoolId, teacher.schoolIds]);
 
@@ -184,7 +188,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
       school: entry.school,
       schoolName: entry.school ? entry.school.name : (sId === 'unassigned' ? 'Cơ sở / Trường chưa phân loại' : `Trường (${sId})`),
       schoolCode: entry.school?.code || '',
-      classes: entry.classes.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })),
+      classes: sortClassesAlphabetically(entry.classes),
       studentCount: entry.studentCount,
     })).sort((a, b) => b.classes.length - a.classes.length);
   }, [assignedClasses, schools, students, teacher.schoolId, teacher.schoolIds]);
@@ -206,7 +210,9 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
 
   // Học sinh thuộc các lớp được phân công
   const assignedStudents = useMemo(() => {
-    return students.filter((s) => s.classId && assignedClassIds.has(s.classId));
+    return sortStudentsAlphabetically(
+      students.filter((s) => s.classId && assignedClassIds.has(s.classId))
+    );
   }, [students, assignedClassIds]);
 
   // Đề thi của giáo viên này hoặc do GV tạo ra
@@ -1319,7 +1325,7 @@ NOTIFY pgrst, 'reload schema';`;
           s.username.toLowerCase().includes(q)
       );
     }
-    return list;
+    return sortStudentsAlphabetically(list);
   }, [assignedStudents, assignedClasses, selectedSchoolId, selectedClassId, searchQuery]);
 
   // Paginated calculations (10 items per page)

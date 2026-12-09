@@ -1958,7 +1958,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                     <HelpCircle className="w-4 h-4 text-blue-700" />
                     <span>Nội dung đề bài:</span>
                   </div>
-                  <div className="text-lg lg:text-xl font-bold text-slate-900 leading-relaxed tracking-tight">
+                  <div className="text-lg lg:text-xl font-bold text-slate-900 leading-relaxed tracking-tight whitespace-pre-wrap break-words">
                     {currentQ.title}
                   </div>
                 </div>
@@ -2046,8 +2046,8 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                             >
                               {charLabel}
                             </div>
-                            <div className="flex-1 text-sm sm:text-base font-medium text-slate-800 leading-relaxed">
-                              {opt.text}
+                            <div className="flex-1 text-sm sm:text-base font-medium text-slate-800 leading-relaxed min-w-0">
+                              <div className="whitespace-pre-wrap break-words">{opt.text}</div>
                               {opt.imageUrl && (
                                 <div
                                   onClick={(e) =>
@@ -2110,8 +2110,8 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                             >
                               {isSelected ? '✓' : charLabel}
                             </div>
-                            <div className="flex-1 text-sm sm:text-base font-medium text-slate-800 leading-relaxed">
-                              {opt.text}
+                            <div className="flex-1 text-sm sm:text-base font-medium text-slate-800 leading-relaxed min-w-0">
+                              <div className="whitespace-pre-wrap break-words">{opt.text}</div>
                               {opt.imageUrl && (
                                 <div
                                   onClick={(e) =>
@@ -2242,7 +2242,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                                       A{pIdx + 1}
                                     </span>
                                     <div className="flex-1 min-w-0">
-                                      <p className="text-sm font-semibold text-slate-900 leading-snug">
+                                      <p className="text-sm font-semibold text-slate-900 leading-snug whitespace-pre-wrap break-words">
                                         {pair.leftText}
                                       </p>
                                       {pair.leftImageUrl && (
@@ -2371,7 +2371,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                                         B{rIdx + 1}
                                       </span>
                                       <div className="flex-1 min-w-0">
-                                        <p className="text-sm font-semibold text-slate-900 leading-snug">
+                                        <p className="text-sm font-semibold text-slate-900 leading-snug whitespace-pre-wrap break-words">
                                           {rightP.rightText}
                                         </p>
                                         {rightP.rightImageUrl && (
@@ -2496,7 +2496,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                                 <span className="w-7 h-7 rounded-md bg-[#1E3A8A] text-white flex items-center justify-center font-bold text-xs shadow-2xs">
                                   {idx + 1}
                                 </span>
-                                <span className="text-sm sm:text-base font-semibold text-slate-800">{item.text}</span>
+                                <span className="text-sm sm:text-base font-semibold text-slate-800 whitespace-pre-wrap break-words">{item.text}</span>
                               </div>
                               <div className="flex items-center gap-1">
                                 <button
@@ -2564,7 +2564,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                                         <td className="p-3 text-center text-slate-500 font-mono font-bold">
                                           {idx + 1}
                                         </td>
-                                        <td className="p-3 text-slate-800 font-medium">{st.statement}</td>
+                                        <td className="p-3 text-slate-800 font-medium whitespace-pre-wrap break-words">{st.statement}</td>
                                         {columns.map((colKey) => {
                                           const isTrueOption = colKey === 'true';
                                           const isChecked = userVal === isTrueOption;
@@ -2620,7 +2620,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                         <span className="font-bold">ℹ️ Hướng dẫn:</span>
                         <span>Chọn đáp án thích hợp từ danh sách thả xuống cho từng vị trí ô trống.</span>
                       </div>
-                      <div className="p-5 rounded-lg bg-white border border-slate-200 leading-loose text-slate-800 text-sm sm:text-base shadow-2xs font-medium">
+                      <div className="p-5 rounded-lg bg-white border border-slate-200 leading-loose text-slate-800 text-sm sm:text-base shadow-2xs font-medium whitespace-pre-wrap break-words">
                         {(() => {
                           const template = currentQ.fillBlankTemplate;
                           const blanks = currentQ.fillBlankItems || [];

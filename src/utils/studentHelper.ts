@@ -781,3 +781,86 @@ export function getExamPassCycleStats(
     retakeStartPassedCount: cycleCompleted ? 0 : cyclePassCount,
   };
 }
+
+const viCollatorBase =
+  typeof Intl !== 'undefined'
+    ? new Intl.Collator('vi', { numeric: true, sensitivity: 'base' })
+    : null;
+const viCollatorExact =
+  typeof Intl !== 'undefined'
+    ? new Intl.Collator('vi', { numeric: true, sensitivity: 'variant' })
+    : null;
+
+function compareViText(a: string, b: string): number {
+  if (viCollatorBase && viCollatorExact) {
+    const baseCmp = viCollatorBase.compare(a, b);
+    if (baseCmp !== 0) return baseCmp;
+    return viCollatorExact.compare(a, b);
+  }
+  const baseCmp = a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' });
+  if (baseCmp !== 0) return baseCmp;
+  return a.localeCompare(b, 'vi', { numeric: true });
+}
+
+/**
+ * So sánh tên lớp theo thứ tự Alpha-B & số tự nhiên từ nhỏ đến lớn
+ * (VD: 6.1, 6.2, ..., 6.10, 7.1, 10A1, 10A2, 12C1)
+ */
+export function compareVietnameseClassNames(nameA: string, nameB: string): number {
+  const rawA = String(nameA || '').trim();
+  const rawB = String(nameB || '').trim();
+  const cleanA = rawA.replace(/^(lớp|lop)\s+/i, '');
+  const cleanB = rawB.replace(/^(lớp|lop)\s+/i, '');
+
+  const cleanCmp = compareViText(cleanA, cleanB);
+  if (cleanCmp !== 0) return cleanCmp;
+  return compareViText(rawA, rawB);
+}
+
+/**
+ * Sắp xếp danh sách lớp theo thứ tự Alpha-B từ nhỏ đến lớn
+ */
+export function sortClassesAlphabetically<T extends { name?: string; code?: string }>(
+  list: T[]
+): T[] {
+  return [...(list || [])].sort((a, b) => {
+    const nameCmp = compareVietnameseClassNames(a?.name || '', b?.name || '');
+    if (nameCmp !== 0) return nameCmp;
+    return compareViText(String(a?.code || '').trim(), String(b?.code || '').trim());
+  });
+}
+
+/**
+ * So sánh họ tên học sinh từ A đến Z theo TÊN học sinh (từ cuối cùng),
+ * nếu trùng tên thì so sánh tiếp Họ và Tên đệm theo bảng chữ cái tiếng Việt.
+ */
+export function compareVietnameseStudentNames(fullNameA: string, fullNameB: string): number {
+  const partsA = String(fullNameA || '').trim().replace(/\s+/g, ' ').split(' ').filter(Boolean);
+  const partsB = String(fullNameB || '').trim().replace(/\s+/g, ' ').split(' ').filter(Boolean);
+
+  const givenA = partsA.length > 0 ? partsA[partsA.length - 1] : '';
+  const givenB = partsB.length > 0 ? partsB[partsB.length - 1] : '';
+  const givenCmp = compareViText(givenA, givenB);
+  if (givenCmp !== 0) return givenCmp;
+
+  const familyA = partsA.length > 1 ? partsA.slice(0, -1).join(' ') : '';
+  const familyB = partsB.length > 1 ? partsB.slice(0, -1).join(' ') : '';
+  const familyCmp = compareViText(familyA, familyB);
+  if (familyCmp !== 0) return familyCmp;
+
+  return compareViText(partsA.join(' '), partsB.join(' '));
+}
+
+/**
+ * Sắp xếp danh sách học sinh từ A đến Z theo Tên học sinh
+ */
+export function sortStudentsAlphabetically<T extends { fullName?: string; studentCode?: string }>(
+  list: T[]
+): T[] {
+  return [...(list || [])].sort((a, b) => {
+    const nameCmp = compareVietnameseStudentNames(a?.fullName || '', b?.fullName || '');
+    if (nameCmp !== 0) return nameCmp;
+    return compareViText(String(a?.studentCode || '').trim(), String(b?.studentCode || '').trim());
+  });
+}
+

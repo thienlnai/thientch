@@ -972,7 +972,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                 </div>
 
                 {/* Tiêu đề câu hỏi: Font chữ rõ ràng, đậm nét, chuẩn kích thước */}
-                <div className="text-base sm:text-lg font-bold text-slate-900 leading-relaxed font-sans">
+                <div className="text-base sm:text-lg font-bold text-slate-900 leading-relaxed font-sans whitespace-pre-wrap break-words">
                   {currentQ.title}
                 </div>
 
@@ -1050,7 +1050,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                             </span>
                             <div className="flex-1 min-w-0 space-y-2">
                               {opt.text && (
-                                <div className="text-sm sm:text-base font-medium leading-relaxed break-words">
+                                <div className="text-sm sm:text-base font-medium leading-relaxed whitespace-pre-wrap break-words">
                                   {opt.text}
                                 </div>
                               )}
@@ -1279,7 +1279,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                                 </span>
                                 <div className="flex-1 min-w-0 space-y-2">
                                   {opt.text && (
-                                    <div className="text-sm sm:text-base font-medium leading-relaxed break-words">
+                                    <div className="text-sm sm:text-base font-medium leading-relaxed whitespace-pre-wrap break-words">
                                       {opt.text}
                                     </div>
                                   )}
@@ -1362,7 +1362,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                             <span className="w-6 h-6 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold shrink-0">
                               {idx + 1}
                             </span>
-                            <span className="text-sm">{p.leftText}</span>
+                            <span className="text-sm whitespace-pre-wrap break-words">{p.leftText}</span>
                             {p.leftImageUrl && (
                               <div
                                 onClick={(e) =>
@@ -1382,7 +1382,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                           <div className="space-y-1">
                             <div className="flex items-center gap-1.5 font-medium flex-wrap">
                               <span className="text-slate-500">Bạn ghép với:</span>
-                              <strong className={`font-bold ${isMatchCorrect ? 'text-emerald-700' : 'text-rose-700'}`}>
+                              <strong className={`font-bold whitespace-pre-wrap break-words ${isMatchCorrect ? 'text-emerald-700' : 'text-rose-700'}`}>
                                 {studentChosenPair ? studentChosenPair.rightText : 'Chưa ghép'}
                               </strong>
                               {studentChosenPair?.rightImageUrl && (
@@ -1404,7 +1404,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                             </div>
                             {!isMatchCorrect && (
                               <div className="text-emerald-700 font-bold bg-emerald-100/60 px-2 py-0.5 rounded-md flex items-center gap-1.5 flex-wrap">
-                                <span>Đáp án chính xác: <strong>{p.rightText}</strong></span>
+                                <span className="whitespace-pre-wrap break-words">Đáp án chính xác: <strong>{p.rightText}</strong></span>
                                 {p.rightImageUrl && (
                                   <div
                                     onClick={(e) =>
@@ -1460,7 +1460,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                                       <span className="w-6 h-6 rounded-lg bg-slate-700 text-white font-mono text-xs flex items-center justify-center font-bold shrink-0">
                                         {idx + 1}
                                       </span>
-                                      <span className="flex-1">{item.text}</span>
+                                      <span className="flex-1 whitespace-pre-wrap break-words">{item.text}</span>
                                       {item.imageUrl && (
                                         <div
                                           onClick={(e) => handleOpenLightbox(e, item.imageUrl!, `Thứ tự ${idx + 1}: ${item.text}`)}
@@ -1494,7 +1494,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                                   <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white font-mono text-xs flex items-center justify-center font-bold shrink-0">
                                     {idx + 1}
                                   </span>
-                                  <span className="flex-1">{item.text}</span>
+                                  <span className="flex-1 whitespace-pre-wrap break-words">{item.text}</span>
                                   {item.imageUrl && (
                                     <div
                                       onClick={(e) => handleOpenLightbox(e, item.imageUrl!, `Thứ tự chuẩn ${idx + 1}: ${item.text}`)}
@@ -1537,7 +1537,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                               <span className="w-5 h-5 rounded-md bg-slate-200 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5">
                                 {sIdx + 1}
                               </span>
-                              <p className="text-xs font-semibold text-slate-800 leading-snug">
+                              <p className="text-xs font-semibold text-slate-800 leading-snug whitespace-pre-wrap break-words">
                                 {st.statement}
                               </p>
                             </div>
@@ -1584,7 +1584,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                             const isCorrect = studentVal === st.isTrue;
                             return (
                               <tr key={st.id} className={isCorrect ? 'bg-emerald-50/40 hover:bg-emerald-50/70' : 'bg-rose-50/40 hover:bg-rose-50/70'}>
-                                <td className="p-3 font-semibold text-slate-800">{st.statement}</td>
+                                <td className="p-3 font-semibold text-slate-800 whitespace-pre-wrap break-words">{st.statement}</td>
                                 <td className="p-3 text-center font-bold">
                                   <span className={`px-2.5 py-1 rounded-lg inline-block text-xs ${
                                     isCorrect ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
@@ -1669,7 +1669,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                       <HelpCircle className="w-4 h-4 text-amber-600" />
                       <span>Lời Giải Thích Chi Tiết:</span>
                     </div>
-                    <p className="leading-relaxed font-medium">{currentQ.explanation}</p>
+                    <p className="leading-relaxed font-medium whitespace-pre-wrap break-words">{currentQ.explanation}</p>
                   </div>
                 )}
               </div>
