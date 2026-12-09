@@ -24,31 +24,49 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
   showWarningNotice = true,
 }) => {
   const [isHovered, setIsHovered] = useState(false);
+  const isHoveredRef = React.useRef(false);
+
+  const setHoverState = (val: boolean) => {
+    const next = showWarningNotice ? val : false;
+    if (isHoveredRef.current !== next) {
+      isHoveredRef.current = next;
+      setIsHovered(next);
+    }
+  };
 
   // Capture-phase event listeners to intercept mouse and pointer interactions in the 300px top edge zone
   useEffect(() => {
     const handleTopMove = (e: MouseEvent | PointerEvent) => {
       if (e.clientY <= 300) {
-        const interactive = e.clientY > 10 && isInteractiveElement(e.target);
+        if (e.clientY <= 12) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (showWarningNotice) {
+            setHoverState(true);
+          }
+          return;
+        }
+
+        if (isHoveredRef.current && showWarningNotice) {
+          // Đang mở vùng trắng thông báo 300px: giữ nguyên vùng che và chặn toàn bộ tương tác trong vùng 0-300px
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+
+        const interactive = isInteractiveElement(e.target);
         if (!interactive) {
           e.preventDefault();
           e.stopPropagation();
-          if (e.clientY <= 20) {
-            setIsHovered(true);
-          } else {
-            setIsHovered(false);
-          }
-        } else {
-          setIsHovered(false);
         }
       } else {
-        setIsHovered((prev) => (prev ? false : prev));
+        setHoverState(false);
       }
     };
 
     const handleTopClick = (e: MouseEvent) => {
       if (e.clientY <= 300) {
-        const interactive = e.clientY > 10 && isInteractiveElement(e.target);
+        const interactive = !isHoveredRef.current && e.clientY > 12 && isInteractiveElement(e.target);
         if (!interactive) {
           e.preventDefault();
           e.stopPropagation();
@@ -57,12 +75,18 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
       }
     };
 
+    const handleMouseLeaveWindow = () => {
+      setHoverState(false);
+    };
+
     window.addEventListener('mousemove', handleTopMove, { capture: true, passive: false });
     window.addEventListener('mouseover', handleTopMove, { capture: true, passive: false });
     window.addEventListener('mouseenter', handleTopMove, { capture: true, passive: false });
     window.addEventListener('pointermove', handleTopMove, { capture: true, passive: false });
     window.addEventListener('pointerover', handleTopMove, { capture: true, passive: false });
     window.addEventListener('pointerenter', handleTopMove, { capture: true, passive: false });
+    document.addEventListener('mouseleave', handleMouseLeaveWindow);
+    window.addEventListener('blur', handleMouseLeaveWindow);
 
     window.addEventListener('mousedown', handleTopClick, { capture: true, passive: false });
     window.addEventListener('mouseup', handleTopClick, { capture: true, passive: false });
@@ -77,6 +101,8 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
       window.removeEventListener('pointermove', handleTopMove, { capture: true });
       window.removeEventListener('pointerover', handleTopMove, { capture: true });
       window.removeEventListener('pointerenter', handleTopMove, { capture: true });
+      document.removeEventListener('mouseleave', handleMouseLeaveWindow);
+      window.removeEventListener('blur', handleMouseLeaveWindow);
 
       window.removeEventListener('mousedown', handleTopClick, { capture: true });
       window.removeEventListener('mouseup', handleTopClick, { capture: true });
@@ -86,14 +112,19 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
     };
   }, []);
 
+  const stopAll = (e: React.SyntheticEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
   return (
     <>
       {/* VÙNG BẢO VỆ CẠNH TRÊN (300px TOÀN BỘ CHIỀU NGANG MÀN HÌNH) */}
       <div
         data-top-edge-guard="true"
-        className={`fixed top-0 left-0 right-0 w-full h-[300px] z-[9999999] pointer-events-none select-none cursor-default touch-none ${className}`}
+        className={`fixed top-0 left-0 right-0 w-full h-[300px] z-[2147483647] pointer-events-none select-none cursor-default touch-none ${className}`}
         style={{
-          zIndex: 9999999,
+          zIndex: 2147483647,
           pointerEvents: 'none',
           userSelect: 'none',
           WebkitUserSelect: 'none',
@@ -104,48 +135,61 @@ export const TopEdgeSecurityGuard: React.FC<TopEdgeSecurityGuardProps> = ({
           height: '300px',
         }}
       >
-        {/* Lớp khóa cứng tuyệt đối 10px sát mép trên cùng */}
+        {/* Lớp khóa cứng 12px sát mép trên cùng */}
         <div
-          className="w-full h-[10px] pointer-events-auto bg-transparent select-none cursor-default touch-none"
-          style={{ pointerEvents: 'auto', height: '10px', width: '100%' }}
+          className="w-full h-[12px] pointer-events-auto bg-transparent select-none cursor-default touch-none"
+          style={{ pointerEvents: 'auto', height: '12px', width: '100%' }}
           onMouseEnter={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setIsHovered(true);
+            stopAll(e);
+            setHoverState(true);
           }}
-          onMouseLeave={() => setIsHovered(false)}
-          onMouseMove={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onMouseUp={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
+          onMouseMove={stopAll}
+          onMouseDown={stopAll}
+          onMouseUp={stopAll}
+          onClick={stopAll}
+          onContextMenu={stopAll}
         />
       </div>
 
-      {/* Thông báo nhắc nhở tinh tế khi học sinh rê chuột lên cạnh trên */}
+      {/* VÙNG TRẮNG THÔNG BÁO BẢO VỆ MÉP TRÊN TOÀN MÀN HÌNH (CAO 300px, RỘNG 100%, CHE KÍN VỊ TRÍ DẤU X) */}
       {showWarningNotice && isHovered && (
         <div
-          className="fixed top-3 left-1/2 -translate-x-1/2 z-[9999999] pointer-events-none transition-all animate-in fade-in slide-in-from-top-1"
-          style={{ zIndex: 9999999 }}
+          data-top-edge-notice-panel="true"
+          className="fixed top-0 left-0 right-0 w-full h-[300px] bg-white border-b-4 border-rose-600 shadow-2xl z-[2147483647] pointer-events-auto select-none cursor-not-allowed flex flex-col items-center justify-center px-6 text-center"
+          style={{
+            zIndex: 2147483647,
+            top: 0,
+            left: 0,
+            right: 0,
+            width: '100vw',
+            height: '300px',
+            backgroundColor: '#FFFFFF',
+            userSelect: 'none',
+            WebkitUserSelect: 'none',
+          }}
+          onMouseMove={(e) => {
+            stopAll(e);
+            if (e.clientY > 300) {
+              setHoverState(false);
+            }
+          }}
+          onMouseLeave={() => setHoverState(false)}
+          onMouseDown={stopAll}
+          onMouseUp={stopAll}
+          onClick={stopAll}
+          onDoubleClick={stopAll}
+          onContextMenu={stopAll}
         >
-          <div className="px-3.5 py-1.5 rounded-full bg-slate-900/90 backdrop-blur-md text-white text-[11px] font-semibold flex items-center gap-1.5 shadow-xl border border-slate-700">
-            <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-            <span>🔒 Mép trên màn hình đã được khóa an toàn (Không thể đóng / thoát tại đây)</span>
+          <div className="w-full max-w-2xl flex flex-col items-center justify-center gap-3">
+            <div className="w-14 h-14 rounded-full bg-rose-50 border-2 border-rose-200 flex items-center justify-center shadow-sm">
+              <span className="w-3.5 h-3.5 rounded-full bg-rose-600 animate-pulse" />
+            </div>
+            <div className="px-6 py-3 rounded-2xl bg-slate-900 text-white text-sm sm:text-base font-bold flex items-center justify-center gap-2.5 shadow-xl border border-slate-700 w-full">
+              <span>🔒 Mép trên màn hình đã được khóa an toàn (Không thể đóng / thoát tại đây)</span>
+            </div>
+            <p className="text-xs sm:text-sm font-medium text-slate-500">
+              Vui lòng di chuyển chuột xuống vùng làm bài phía dưới để tiếp tục.
+            </p>
           </div>
         </div>
       )}
