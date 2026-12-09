@@ -108,7 +108,7 @@ export default function App() {
     const activeUserId = currentUserData?.id;
     if (!activeUserId || !currentSessionId) return;
 
-    const unsubKick = subscribeSessionKick(activeUserId, currentSessionId, (deviceInfo) => {
+    const unsubKick = subscribeSessionKick(activeUserId, currentSessionId, (deviceInfo, reason) => {
       try {
         (navigator as any).keyboard?.unlock?.();
       } catch {}
@@ -120,7 +120,11 @@ export default function App() {
 
       const cleanDevice = deviceInfo ? String(deviceInfo).trim() : '';
       const message =
-        lang === 'vi'
+        reason === 'expired'
+          ? lang === 'vi'
+            ? 'Phiên đăng nhập của bạn đã tự động hết hạn sau 8 giờ sử dụng. Vui lòng đăng nhập lại.'
+            : 'Your session automatically expired after 8 hours. Please sign in again.'
+          : lang === 'vi'
           ? cleanDevice
             ? `Tài khoản của bạn vừa đăng nhập trên thiết bị khác (${cleanDevice}). Thiết bị này đã tự động đăng xuất để đảm bảo mỗi tài khoản chỉ đăng nhập trên 1 máy duy nhất.`
             : 'Tài khoản của bạn vừa đăng nhập trên một thiết bị khác. Thiết bị này đã tự động đăng xuất để đảm bảo mỗi tài khoản chỉ đăng nhập trên 1 máy duy nhất.'

@@ -4658,6 +4658,52 @@ export async function reportExamViolation(
 // =========================================================================
 
 const USER_SESSIONS_TABLE = 'user_sessions';
+const USER_SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000; // Tự động xóa khỏi Turso sau 8 giờ kể từ khi đăng nhập
+const USER_SESSION_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
+let lastClientSessionCleanupAt = 0;
+
+function parseClientSessionTimestampMs(raw?: string | null): number {
+  const s = String(raw || '').trim();
+  if (!s) return NaN;
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)
+    ? `${s.replace(' ', 'T')}Z`
+    : s;
+  return Date.parse(normalized);
+}
+
+function isClientSessionExpired(rawUpdatedAt?: string | null, nowMs = Date.now()): boolean {
+  const ts = parseClientSessionTimestampMs(rawUpdatedAt);
+  if (!Number.isFinite(ts)) return false;
+  return nowMs - ts >= USER_SESSION_MAX_AGE_MS;
+}
+
+export async function cleanupExpiredUserSessions(
+  force = false,
+  excludeUserId?: string
+): Promise<void> {
+  if (!isDbActive()) return;
+  const now = Date.now();
+  if (!force && now - lastClientSessionCleanupAt < USER_SESSION_CLEANUP_INTERVAL_MS) {
+    return;
+  }
+  lastClientSessionCleanupAt = now;
+  const cutoffIso = new Date(now - USER_SESSION_MAX_AGE_MS).toISOString();
+
+  try {
+    if (excludeUserId) {
+      await tursoExecute(
+        `DELETE FROM "${USER_SESSIONS_TABLE}" WHERE userId != ? AND updatedAt IS NOT NULL AND TRIM(updatedAt) != '' AND datetime(updatedAt) <= datetime(?)`,
+        [excludeUserId, cutoffIso]
+      );
+    } else {
+      await tursoExecute(
+        `DELETE FROM "${USER_SESSIONS_TABLE}" WHERE updatedAt IS NOT NULL AND TRIM(updatedAt) != '' AND datetime(updatedAt) <= datetime(?)`,
+        [cutoffIso]
+      );
+    }
+  } catch {}
+}
+
 const authSessionChannel =
   typeof BroadcastChannel !== 'undefined'
     ? new BroadcastChannel('thientch_auth_session_sync')
@@ -4697,6 +4743,7 @@ function broadcastSessionClaimed(userId: string, sessionId: string) {
 /**
  * Cấp quyền phiên đăng nhập duy nhất cho thiết bị hiện tại.
  * Nếu tài khoản này đang đăng nhập ở máy khác, máy cũ sẽ tự động bị đăng xuất.
+ * Tự động xóa các bản ghi user_sessions đã quá 8 giờ khỏi Turso.
  */
 export async function claimUserSession(userId: string, role: string): Promise<string> {
   const cleanUserId = String(userId || '').trim();
@@ -4735,6 +4782,7 @@ export async function claimUserSession(userId: string, role: string): Promise<st
     if (isDbActive() && cleanUserId) {
       const nowIso = new Date().toISOString();
       try {
+        await cleanupExpiredUserSessions(true, cleanUserId);
         await tursoExecute(
           `INSERT INTO "${USER_SESSIONS_TABLE}" (userId, role, sessionId, deviceInfo, updatedAt)
            VALUES (?, ?, ?, ?, ?)
@@ -4759,6 +4807,9 @@ export async function claimUserSession(userId: string, role: string): Promise<st
               )
             `);
             await tursoExecute(
+              `CREATE INDEX IF NOT EXISTS idx_user_sessions_updatedAt ON "${USER_SESSIONS_TABLE}"(updatedAt)`
+            ).catch(() => {});
+            await tursoExecute(
               `INSERT INTO "${USER_SESSIONS_TABLE}" (userId, role, sessionId, deviceInfo, updatedAt)
                VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(userId) DO UPDATE SET
@@ -4781,12 +4832,12 @@ export async function claimUserSession(userId: string, role: string): Promise<st
 }
 
 /**
- * Kiểm tra phiên hiện tại có còn hiệu lực hay đã bị thiết bị khác đăng nhập thay thế (tối đa 1 Row Read PK).
+ * Kiểm tra phiên hiện tại có còn hiệu lực hay đã bị thiết bị khác đăng nhập thay thế / hết hạn 8 giờ (tối đa 1 Row Read PK).
  */
 export async function verifyUserSession(
   userId: string,
   sessionId: string
-): Promise<{ valid: boolean; deviceInfo?: string }> {
+): Promise<{ valid: boolean; deviceInfo?: string; expired?: boolean }> {
   const cleanUserId = String(userId || '').trim();
   const cleanSessionId = String(sessionId || '').trim();
   if (!cleanUserId || !cleanSessionId) return { valid: true };
@@ -4806,7 +4857,11 @@ export async function verifyUserSession(
       if (res.ok) {
         const json = await res.json();
         if (json?.success && typeof json.valid === 'boolean') {
-          return { valid: json.valid, deviceInfo: json.deviceInfo };
+          return {
+            valid: json.valid,
+            deviceInfo: json.deviceInfo,
+            expired: Boolean(json.expired),
+          };
         }
       }
     } catch {}
@@ -4815,16 +4870,33 @@ export async function verifyUserSession(
   if (!isDbActive()) return { valid: true };
 
   try {
-    const rows = await tursoQuery<{ sessionId: string; deviceInfo?: string }>(
-      `SELECT sessionId, deviceInfo FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? LIMIT 1`,
+    const rows = await tursoQuery<{ sessionId: string; deviceInfo?: string; updatedAt?: string }>(
+      `SELECT sessionId, deviceInfo, updatedAt FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? LIMIT 1`,
       [cleanUserId]
     );
     if (!Array.isArray(rows) || rows.length === 0) {
+      cleanupExpiredUserSessions(false).catch(() => {});
       return { valid: true };
     }
     const active = rows[0];
+    const activeSessionId = String(active.sessionId || '');
+
+    if (isClientSessionExpired(active.updatedAt)) {
+      await tursoExecute(
+        `DELETE FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? AND sessionId = ?`,
+        [cleanUserId, activeSessionId]
+      ).catch(() => {});
+      cleanupExpiredUserSessions(false, cleanUserId).catch(() => {});
+      return {
+        valid: false,
+        expired: true,
+        deviceInfo: active.deviceInfo,
+      };
+    }
+
+    cleanupExpiredUserSessions(false, cleanUserId).catch(() => {});
     return {
-      valid: String(active.sessionId || '') === cleanSessionId,
+      valid: activeSessionId === cleanSessionId,
       deviceInfo: active.deviceInfo,
     };
   } catch {
@@ -4866,12 +4938,12 @@ export async function releaseUserSession(userId: string, sessionId: string): Pro
 }
 
 /**
- * Giám sát phiên đăng nhập độc quyền: tự động đá máy thứ nhất ngay khi phát hiện máy thứ hai đăng nhập.
+ * Giám sát phiên đăng nhập độc quyền: tự động đá máy thứ nhất ngay khi phát hiện máy thứ hai đăng nhập hoặc quá hạn 8 giờ.
  */
 export function subscribeSessionKick(
   userId: string,
   sessionId: string,
-  onKicked: (deviceInfo?: string) => void
+  onKicked: (deviceInfo?: string, reason?: 'other_device' | 'expired') => void
 ): () => void {
   const cleanUserId = String(userId || '').trim();
   const cleanSessionId = String(sessionId || '').trim();
@@ -4880,10 +4952,10 @@ export function subscribeSessionKick(
   let kicked = false;
   let lastVerifyAt = 0;
 
-  const triggerKick = (deviceInfo?: string) => {
+  const triggerKick = (deviceInfo?: string, reason: 'other_device' | 'expired' = 'other_device') => {
     if (kicked) return;
     kicked = true;
-    onKicked(deviceInfo);
+    onKicked(deviceInfo, reason);
   };
 
   const runVerify = async (force = false) => {
@@ -4893,7 +4965,7 @@ export function subscribeSessionKick(
     lastVerifyAt = now;
     const res = await verifyUserSession(cleanUserId, cleanSessionId);
     if (!res.valid) {
-      triggerKick(res.deviceInfo);
+      triggerKick(res.deviceInfo, res.expired ? 'expired' : 'other_device');
     }
   };
 
@@ -4906,7 +4978,7 @@ export function subscribeSessionKick(
       data.sessionId &&
       data.sessionId !== cleanSessionId
     ) {
-      triggerKick();
+      triggerKick(undefined, 'other_device');
     }
   };
 

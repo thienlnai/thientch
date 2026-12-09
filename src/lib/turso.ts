@@ -745,6 +745,7 @@ export async function initTursoSchema(client: Client = turso, force = false): Pr
       deviceInfo TEXT,
       updatedAt TEXT DEFAULT (datetime('now'))
     );`,
+    `CREATE INDEX IF NOT EXISTS idx_user_sessions_updatedAt ON user_sessions(updatedAt);`,
     `CREATE INDEX IF NOT EXISTS idx_schools_code ON schools(code);`,
     `CREATE INDEX IF NOT EXISTS idx_schools_createdAt ON schools(createdAt);`,
     `CREATE INDEX IF NOT EXISTS idx_classes_schoolId ON classes(schoolId);`,
@@ -871,6 +872,13 @@ export async function testConnection(): Promise<boolean> {
         updatedAt TEXT DEFAULT (datetime('now'))
       )
     `).catch(() => {});
+    turso.execute(`CREATE INDEX IF NOT EXISTS idx_user_sessions_updatedAt ON user_sessions(updatedAt)`).catch(() => {});
+    // Tự động xóa các phiên đăng nhập trong user_sessions đã quá 8 giờ
+    const sessionCutoffIso = new Date(Date.now() - 8 * 60 * 60 * 1000).toISOString();
+    turso.execute({
+      sql: `DELETE FROM user_sessions WHERE updatedAt IS NOT NULL AND TRIM(updatedAt) != '' AND datetime(updatedAt) <= datetime(?)`,
+      args: [sessionCutoffIso],
+    }).catch(() => {});
     // Tự động dọn dẹp triệt để các bản nháp thi (draft) cũ còn sót lại trong submissions
     turso.execute(`DELETE FROM submissions WHERE id LIKE 'draft_%' OR examTitle = 'Bản nháp thi'`).catch(() => {});
     return true;

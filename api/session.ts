@@ -24,7 +24,65 @@ interface SessionCacheEntry {
 
 const serverSessionCache = new Map<string, SessionCacheEntry>();
 const SESSION_CACHE_TTL_MS = 4000;
+const SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000; // Tự động xóa khỏi Turso sau 8 giờ kể từ khi đăng nhập
+const GLOBAL_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 let sessionTableInitialized = false;
+let lastGlobalCleanupAt = 0;
+
+function parseSessionTimestampMs(raw?: string | null): number {
+  const s = String(raw || '').trim();
+  if (!s) return NaN;
+  // Chuẩn hóa cả định dạng ISO ('2026-12-09T10:00:00.000Z') lẫn SQLite datetime('now') ('2026-12-09 10:00:00')
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)
+    ? `${s.replace(' ', 'T')}Z`
+    : s;
+  return Date.parse(normalized);
+}
+
+function isSessionExpired(rawUpdatedAt?: string | null, nowMs = Date.now()): boolean {
+  const ts = parseSessionTimestampMs(rawUpdatedAt);
+  if (!Number.isFinite(ts)) return false;
+  return nowMs - ts >= SESSION_MAX_AGE_MS;
+}
+
+async function cleanupExpiredSessions(
+  db: ReturnType<typeof getTursoClient>,
+  options: { force?: boolean; excludeUserId?: string } = {}
+) {
+  const now = Date.now();
+  if (!options.force && now - lastGlobalCleanupAt < GLOBAL_CLEANUP_INTERVAL_MS) {
+    return;
+  }
+  lastGlobalCleanupAt = now;
+  const cutoffIso = new Date(now - SESSION_MAX_AGE_MS).toISOString();
+
+  // Dọn cache RAM cho các phiên quá 8 giờ
+  for (const [k, entry] of serverSessionCache.entries()) {
+    if (isSessionExpired(entry.updatedAt, now)) {
+      serverSessionCache.delete(k);
+    }
+  }
+
+  try {
+    if (options.excludeUserId) {
+      await executeWithRetry(async () => {
+        return await db.execute({
+          sql: `DELETE FROM user_sessions WHERE userId != ? AND updatedAt IS NOT NULL AND TRIM(updatedAt) != '' AND datetime(updatedAt) <= datetime(?)`,
+          args: [options.excludeUserId!, cutoffIso],
+        });
+      }, 1, 200);
+    } else {
+      await executeWithRetry(async () => {
+        return await db.execute({
+          sql: `DELETE FROM user_sessions WHERE updatedAt IS NOT NULL AND TRIM(updatedAt) != '' AND datetime(updatedAt) <= datetime(?)`,
+          args: [cutoffIso],
+        });
+      }, 1, 200);
+    }
+  } catch (cleanupErr) {
+    console.warn('[api/session] cleanupExpiredSessions notice:', cleanupErr);
+  }
+}
 
 async function ensureUserSessionsTable(db: ReturnType<typeof getTursoClient>) {
   if (sessionTableInitialized) return;
@@ -38,6 +96,9 @@ async function ensureUserSessionsTable(db: ReturnType<typeof getTursoClient>) {
         updatedAt TEXT DEFAULT (datetime('now'))
       )
     `);
+    await db.execute(
+      `CREATE INDEX IF NOT EXISTS idx_user_sessions_updatedAt ON user_sessions(updatedAt)`
+    ).catch(() => {});
   }, 2, 300);
   sessionTableInitialized = true;
 }
@@ -97,7 +158,9 @@ export default async function handler(req: any, res: any) {
         return res.status(200).json({ success: true });
       }
 
-      // action === 'claim': Tạo phiên mới độc quyền và thay thế phiên cũ
+      // action === 'claim': Tự động dọn các phiên đã quá 8 giờ và cấp phiên mới cho user hiện tại
+      await cleanupExpiredSessions(db, { force: true, excludeUserId: userId });
+
       const newSessionId = `sess_${Date.now()}_${crypto.randomBytes(12).toString('hex')}`;
       const nowIso = new Date().toISOString();
       const deviceInfo = sanitizeDeviceInfo(body?.deviceInfo || req.headers?.['user-agent']);
@@ -143,17 +206,39 @@ export default async function handler(req: any, res: any) {
     const userId = String(req.query?.userId || '').trim();
     const sessionId = String(req.query?.sessionId || '').trim();
 
-    if (!userId || !sessionId) {
+    if (!userId || !sessionId || userId.length > 128 || sessionId.length > 200) {
       return res.status(400).json({
         success: false,
         valid: true,
-        error: 'Thiếu userId hoặc sessionId.',
+        error: 'Thiếu hoặc sai định dạng userId / sessionId.',
       });
     }
 
     const now = Date.now();
     const cached = serverSessionCache.get(userId);
     if (cached && now - cached.cachedAt < SESSION_CACHE_TTL_MS) {
+      if (isSessionExpired(cached.updatedAt, now)) {
+        serverSessionCache.delete(userId);
+        try {
+          const db = getTursoClient();
+          await ensureUserSessionsTable(db);
+          await executeWithRetry(async () => {
+            return await db.execute({
+              sql: `DELETE FROM user_sessions WHERE userId = ? AND sessionId = ?`,
+              args: [userId, cached.sessionId],
+            });
+          }, 1, 200);
+          await cleanupExpiredSessions(db, { force: false, excludeUserId: userId });
+        } catch {}
+
+        return res.status(200).json({
+          success: true,
+          valid: false,
+          expired: true,
+          source: 'cache',
+        });
+      }
+
       const isValid = cached.sessionId === sessionId;
       return res.status(200).json({
         success: true,
@@ -177,6 +262,8 @@ export default async function handler(req: any, res: any) {
 
       const row: any = queryRes?.rows?.[0];
       if (!row) {
+        // Quét định kỳ các phiên quá 8 giờ khác trong DB
+        await cleanupExpiredSessions(db, { force: false });
         // Nếu chưa có bản ghi nào (ví dụ phiên offline hoặc chưa tạo), không ép thoát sai
         return res.status(200).json({
           success: true,
@@ -189,12 +276,34 @@ export default async function handler(req: any, res: any) {
       const deviceInfo = String(row.deviceInfo || 'Thiết bị khác');
       const updatedAt = String(row.updatedAt || '');
 
+      // Nếu phiên đã vượt quá 8 giờ kể từ khi đăng nhập -> tự động xóa khỏi Turso và buộc đăng xuất
+      if (isSessionExpired(updatedAt, now)) {
+        serverSessionCache.delete(userId);
+        await executeWithRetry(async () => {
+          return await db.execute({
+            sql: `DELETE FROM user_sessions WHERE userId = ? AND sessionId = ?`,
+            args: [userId, dbSessionId],
+          });
+        }, 2, 300);
+        await cleanupExpiredSessions(db, { force: false, excludeUserId: userId });
+
+        return res.status(200).json({
+          success: true,
+          valid: false,
+          expired: true,
+          source: 'database',
+        });
+      }
+
       serverSessionCache.set(userId, {
         sessionId: dbSessionId,
         deviceInfo,
         updatedAt,
         cachedAt: now,
       });
+
+      // Quét định kỳ các phiên quá 8 giờ của người dùng khác đã đóng trình duyệt
+      await cleanupExpiredSessions(db, { force: false, excludeUserId: userId });
 
       return res.status(200).json({
         success: true,
