@@ -198,13 +198,199 @@ function isSharedBankQuestion(q: ExamQuestion, targetExamId: string): boolean {
   return false;
 }
 
+export interface QuestionBankExamOrderMeta {
+  id: string;
+  createdAt?: string;
+  questionIds?: string[];
+  questions?: Array<{ id?: string; orderIndex?: number }>;
+}
+
+export interface ExamQuestionOrderRef {
+  id: string;
+  examId?: string;
+  orderIndex?: number;
+}
+
+let cachedExamOrderMeta: QuestionBankExamOrderMeta[] = [];
+let cachedEqOrderRefs: ExamQuestionOrderRef[] = [];
+
+function parseSortTimeMs(val?: string | number | null): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (!val) return 0;
+  const ms = new Date(val).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function extractExamTimestampFromId(examId: string): number {
+  const m = examId.match(/^exam_(\d{10,})_/);
+  if (m) {
+    const num = Number(m[1]);
+    if (Number.isFinite(num)) return num;
+  }
+  return 0;
+}
+
+function getMergedExamOrderMeta(): QuestionBankExamOrderMeta[] {
+  const byId = new Map<string, QuestionBankExamOrderMeta>();
+  for (const meta of cachedExamOrderMeta) {
+    if (meta?.id) byId.set(String(meta.id).trim(), meta);
+  }
+  for (const ex of localExams) {
+    if (!ex?.id) continue;
+    const id = String(ex.id).trim();
+    const prev = byId.get(id);
+    const hasLocalQIds = Array.isArray(ex.questionIds) && ex.questionIds.length > 0;
+    const hasLocalQs = Array.isArray(ex.questions) && ex.questions.length > 0;
+    byId.set(id, {
+      id,
+      createdAt: ex.createdAt || prev?.createdAt,
+      questionIds: hasLocalQIds ? ex.questionIds : prev?.questionIds,
+      questions: hasLocalQs ? ex.questions : prev?.questions,
+    });
+  }
+  return Array.from(byId.values());
+}
+
+export function sortQuestionBankInAuthoredOrder(
+  questions: ExamQuestion[],
+  examsList: QuestionBankExamOrderMeta[] = getMergedExamOrderMeta(),
+  eqOrderRefs: ExamQuestionOrderRef[] = cachedEqOrderRefs
+): ExamQuestion[] {
+  if (!Array.isArray(questions) || questions.length <= 1) {
+    return Array.isArray(questions) ? [...questions] : [];
+  }
+
+  const examMetaMap = new Map<string, { createdAtMs: number; questionPosMap: Map<string, number> }>();
+  for (const ex of examsList) {
+    if (!ex || !ex.id) continue;
+    const exId = String(ex.id).trim();
+    const posMap = new Map<string, number>();
+    if (Array.isArray(ex.questionIds) && ex.questionIds.length > 0) {
+      ex.questionIds.forEach((qid, idx) => {
+        const cleanQid = String(qid || '').trim();
+        if (cleanQid && !posMap.has(cleanQid)) posMap.set(cleanQid, idx);
+      });
+    } else if (Array.isArray(ex.questions) && ex.questions.length > 0) {
+      ex.questions.forEach((q, idx) => {
+        const cleanQid = String(q?.id || '').trim();
+        if (cleanQid && !posMap.has(cleanQid)) posMap.set(cleanQid, idx);
+      });
+    }
+    const createdAtMs = parseSortTimeMs(ex.createdAt) || extractExamTimestampFromId(exId);
+    examMetaMap.set(exId, { createdAtMs, questionPosMap: posMap });
+  }
+
+  const eqOrderMap = new Map<string, { examId: string; orderIndex: number }>();
+  if (Array.isArray(eqOrderRefs)) {
+    for (const ref of eqOrderRefs) {
+      const qId = String(ref?.id || '').trim();
+      if (!qId) continue;
+      const ord = Number(ref.orderIndex);
+      if (Number.isFinite(ord)) {
+        eqOrderMap.set(qId, {
+          examId: String(ref.examId || '').trim(),
+          orderIndex: ord,
+        });
+      }
+    }
+  }
+  for (const ex of examsList) {
+    if (!ex || !Array.isArray(ex.questions)) continue;
+    ex.questions.forEach((q, idx) => {
+      const qId = String(q?.id || '').trim();
+      if (qId && !eqOrderMap.has(qId)) {
+        eqOrderMap.set(qId, {
+          examId: String(ex.id || '').trim(),
+          orderIndex: typeof q.orderIndex === 'number' ? q.orderIndex : idx,
+        });
+      }
+    });
+  }
+
+  const getGroupKey = (q: ExamQuestion): string => {
+    const src = String(q.sourceExamId || q.examId || '').trim();
+    if (src) return src;
+    const eqRef = eqOrderMap.get(String(q.id || '').trim());
+    return eqRef?.examId || '';
+  };
+
+  const groupTimeMap = new Map<string, number>();
+  for (const q of questions) {
+    const key = getGroupKey(q);
+    if (!key) continue;
+    const meta = examMetaMap.get(key);
+    if (meta && meta.createdAtMs > 0) {
+      groupTimeMap.set(key, meta.createdAtMs);
+      continue;
+    }
+    const idTs = extractExamTimestampFromId(key);
+    if (idTs > 0 && !groupTimeMap.has(key)) {
+      groupTimeMap.set(key, idTs);
+    }
+    const qTime = parseSortTimeMs(q.createdAt);
+    if (qTime > 0) {
+      const prev = groupTimeMap.get(key);
+      if (prev === undefined || (idTs === 0 && qTime < prev)) {
+        groupTimeMap.set(key, qTime);
+      }
+    }
+  }
+
+  return [...questions].sort((a, b) => {
+    const keyA = getGroupKey(a);
+    const keyB = getGroupKey(b);
+
+    if (keyA !== keyB) {
+      const timeA = keyA ? (groupTimeMap.get(keyA) ?? parseSortTimeMs(a.createdAt)) : parseSortTimeMs(a.createdAt);
+      const timeB = keyB ? (groupTimeMap.get(keyB) ?? parseSortTimeMs(b.createdAt)) : parseSortTimeMs(b.createdAt);
+      if (timeA !== timeB) return timeB - timeA;
+      return keyA.localeCompare(keyB, 'vi', { numeric: true });
+    }
+
+    const idA = String(a.id || '').trim();
+    const idB = String(b.id || '').trim();
+    const examMeta = keyA ? examMetaMap.get(keyA) : undefined;
+
+    if (examMeta) {
+      const posA = examMeta.questionPosMap.get(idA);
+      const posB = examMeta.questionPosMap.get(idB);
+      if (posA !== undefined && posB !== undefined && posA !== posB) {
+        return posA - posB;
+      }
+      if (posA !== undefined && posB === undefined) return -1;
+      if (posA === undefined && posB !== undefined) return 1;
+    }
+
+    const eqA = eqOrderMap.get(idA);
+    const eqB = eqOrderMap.get(idB);
+    if (eqA !== undefined && eqB !== undefined && eqA.orderIndex !== eqB.orderIndex) {
+      return eqA.orderIndex - eqB.orderIndex;
+    }
+
+    const bankOrdA = typeof a.orderIndex === 'number' && Number.isFinite(a.orderIndex) ? a.orderIndex : undefined;
+    const bankOrdB = typeof b.orderIndex === 'number' && Number.isFinite(b.orderIndex) ? b.orderIndex : undefined;
+    if (bankOrdA !== undefined && bankOrdB !== undefined && bankOrdA !== bankOrdB) {
+      return bankOrdA - bankOrdB;
+    }
+
+    const createdA = parseSortTimeMs(a.createdAt);
+    const createdB = parseSortTimeMs(b.createdAt);
+    if (createdA !== createdB) return createdA - createdB;
+
+    return idA.localeCompare(idB, 'en', { numeric: true });
+  });
+}
+
 let localSchools: School[] = getInitialData(STORAGE_KEYS.schools, []);
 let localClasses: SchoolClass[] = sortClassesAlphabetically(getInitialData(STORAGE_KEYS.classes, []));
 let localStudents: Student[] = sortStudentsAlphabetically(getInitialData(STORAGE_KEYS.students, []));
 let localUsers: UserAccount[] = getInitialData(STORAGE_KEYS.users, []);
 let localExams: Exam[] = dedupeExamsList(getInitialData(STORAGE_KEYS.exams, []));
 let localSubmissions: ExamSubmission[] = getInitialData(STORAGE_KEYS.submissions, []);
-let localQuestionBank: ExamQuestion[] = getInitialData(STORAGE_KEYS.questionBank, []);
+let localQuestionBank: ExamQuestion[] = sortQuestionBankInAuthoredOrder(
+  getInitialData(STORAGE_KEYS.questionBank, []),
+  localExams
+);
 
 // Subscriber listeners
 type Listener<T> = (data: T[]) => void;
@@ -244,6 +430,11 @@ function notifySubmissions() {
   submissionListeners.forEach((fn) => fn([...localSubmissions]));
 }
 function notifyQuestionBank() {
+  localQuestionBank = sortQuestionBankInAuthoredOrder(
+    localQuestionBank,
+    getMergedExamOrderMeta(),
+    cachedEqOrderRefs
+  );
   saveLocalData(STORAGE_KEYS.questionBank, localQuestionBank);
   questionBankListeners.forEach((fn) => fn([...localQuestionBank]));
 }
@@ -668,6 +859,7 @@ export function toDbQuestionBankRow(q: any, isPartial = false): any {
   if (q.grade !== undefined) row.grade = q.grade || 'Khối 12';
   if (q.creatorId !== undefined) row.creatorId = q.creatorId || null;
   if (q.creatorName !== undefined) row.creatorName = q.creatorName || null;
+  if (q.orderIndex !== undefined && q.orderIndex !== null) row.orderIndex = Number(q.orderIndex);
   if (q.updatedAt !== undefined || !isPartial) row.updatedAt = q.updatedAt || new Date().toISOString();
   if (q.createdAt !== undefined) row.createdAt = q.createdAt;
   return row;
@@ -1120,8 +1312,11 @@ export function normalizeQuestionBankRow(row: any): ExamQuestion {
     return val;
   };
 
+  const rawOrderIndex = row.orderIndex ?? row.order_index;
+
   return {
     id: String(row.id || ''),
+    orderIndex: rawOrderIndex !== undefined && rawOrderIndex !== null ? Number(rawOrderIndex) : undefined,
     type: row.type || 'single_choice',
     title: String(row.title || ''),
     mediaType: row.mediaType || row.media_type || 'none',
@@ -1354,7 +1549,8 @@ async function ensureMissingColumnsForTable(table: string): Promise<void> {
       `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN fillBlankTemplate TEXT`,
       `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN fillBlankItems TEXT DEFAULT '[]'`,
       `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN shuffledRightPairs TEXT DEFAULT '[]'`,
-      `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN shuffledTfColumns TEXT DEFAULT '[]'`
+      `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN shuffledTfColumns TEXT DEFAULT '[]'`,
+      `ALTER TABLE "${QUESTION_BANK_TABLE}" ADD COLUMN orderIndex INTEGER DEFAULT 0`
     );
   }
   for (const stmt of alterStatements) {
@@ -2636,13 +2832,50 @@ if (typeof window !== 'undefined') {
 }
 
 export function subscribeQuestionBank(onUpdate: (questions: ExamQuestion[]) => void) {
+  localQuestionBank = sortQuestionBankInAuthoredOrder(
+    localQuestionBank,
+    getMergedExamOrderMeta(),
+    cachedEqOrderRefs
+  );
   questionBankListeners.add(onUpdate);
   onUpdate([...localQuestionBank]);
 
   if (isConfigured) {
     const fetchBank = async () => {
       try {
-        const rows = await tursoQuery(`SELECT * FROM ${QUESTION_BANK_TABLE} ORDER BY updatedAt DESC LIMIT 200`);
+        const [rows, examMetaRows, eqOrderRows] = await Promise.all([
+          tursoQuery(`SELECT * FROM ${QUESTION_BANK_TABLE}`),
+          tursoQuery(`SELECT id, createdAt, questionIds FROM ${EXAMS_TABLE}`).catch(() => []),
+          tursoQuery(`SELECT id, examId, orderIndex FROM ${EXAM_QUESTIONS_TABLE}`).catch(() => []),
+        ]);
+
+        if (Array.isArray(examMetaRows) && examMetaRows.length > 0) {
+          cachedExamOrderMeta = examMetaRows.map((r: any) => {
+            let questionIds: string[] = [];
+            if (typeof r.questionIds === 'string') {
+              try {
+                const parsed = JSON.parse(r.questionIds);
+                if (Array.isArray(parsed)) questionIds = parsed;
+              } catch {}
+            } else if (Array.isArray(r.questionIds)) {
+              questionIds = r.questionIds;
+            }
+            return {
+              id: String(r.id || '').trim(),
+              createdAt: r.createdAt || r.created_at,
+              questionIds,
+            };
+          });
+        }
+
+        if (Array.isArray(eqOrderRows) && eqOrderRows.length > 0) {
+          cachedEqOrderRefs = eqOrderRows.map((r: any) => ({
+            id: String(r.id || '').trim(),
+            examId: String(r.examId || r.exam_id || '').trim(),
+            orderIndex: Number(r.orderIndex ?? r.order_index ?? 0),
+          }));
+        }
+
         if (Array.isArray(rows)) {
           const remoteBank = rows.map(normalizeQuestionBankRow);
           const bankMap = new Map<string, ExamQuestion>();
@@ -2650,8 +2883,11 @@ export function subscribeQuestionBank(onUpdate: (questions: ExamQuestion[]) => v
           localQuestionBank.forEach((q) => {
             if (!bankMap.has(q.id)) bankMap.set(q.id, q);
           });
-          localQuestionBank = Array.from(bankMap.values());
-          saveLocalData(STORAGE_KEYS.questionBank, localQuestionBank);
+          localQuestionBank = sortQuestionBankInAuthoredOrder(
+            Array.from(bankMap.values()),
+            getMergedExamOrderMeta(),
+            cachedEqOrderRefs
+          );
           notifyQuestionBank();
         }
       } catch (err) {
@@ -2671,6 +2907,11 @@ export function subscribeQuestionBank(onUpdate: (questions: ExamQuestion[]) => v
 }
 
 export function getQuestionBank(): ExamQuestion[] {
+  localQuestionBank = sortQuestionBankInAuthoredOrder(
+    localQuestionBank,
+    getMergedExamOrderMeta(),
+    cachedEqOrderRefs
+  );
   return [...localQuestionBank];
 }
 
@@ -2686,7 +2927,8 @@ export async function saveQuestionsToBank(
   }
 ): Promise<void> {
   if (!questions || questions.length === 0) return;
-  const now = new Date().toISOString();
+  const baseNowMs = Date.now();
+  const now = new Date(baseNowMs).toISOString();
 
   // Tự động tải ảnh Base64 lên GitHub Repository và đổi sang GitHub Raw URL
   let processedQuestions = questions;
@@ -2701,25 +2943,33 @@ export async function saveQuestionsToBank(
   localQuestionBank.forEach((q) => bankMap.set(q.id, q));
 
   const questionsToSave: ExamQuestion[] = [];
-  for (const q of processedQuestions) {
+  for (let idx = 0; idx < processedQuestions.length; idx++) {
+    const q = processedQuestions[idx];
     if (!q || !q.title) continue;
+    const resolvedOrderIndex =
+      typeof q.orderIndex === 'number' && Number.isFinite(q.orderIndex) ? q.orderIndex : idx;
+    const seqCreatedAt = q.createdAt || new Date(baseNowMs + resolvedOrderIndex).toISOString();
     const enriched: ExamQuestion = {
       ...q,
+      orderIndex: resolvedOrderIndex,
       sourceExamId: meta?.sourceExamId || q.sourceExamId,
       sourceExamTitle: meta?.sourceExamTitle || q.sourceExamTitle,
       subject: meta?.subject || q.subject || 'Công nghệ Thông tin',
       grade: meta?.grade || q.grade || 'Khối 12',
       creatorId: meta?.creatorId || q.creatorId,
       creatorName: meta?.creatorName || q.creatorName,
-      createdAt: q.createdAt || now,
+      createdAt: seqCreatedAt,
       updatedAt: now,
     };
     bankMap.set(enriched.id, enriched);
     questionsToSave.push(enriched);
   }
 
-  localQuestionBank = Array.from(bankMap.values());
-  saveLocalData(STORAGE_KEYS.questionBank, localQuestionBank);
+  localQuestionBank = sortQuestionBankInAuthoredOrder(
+    Array.from(bankMap.values()),
+    getMergedExamOrderMeta(),
+    cachedEqOrderRefs
+  );
   notifyQuestionBank();
 
   if (isConfigured && questionsToSave.length > 0) {
@@ -2751,6 +3001,7 @@ export async function saveQuestionsToBank(
         grade: q.grade || 'Khối 12',
         creatorId: q.creatorId || null,
         creatorName: q.creatorName || null,
+        orderIndex: q.orderIndex ?? 0,
         createdAt: q.createdAt,
         updatedAt: q.updatedAt,
       }));
@@ -3476,9 +3727,11 @@ export async function updateExamQuestionsDelta(
         }
 
         // 3. Cập nhật RIÊNG câu hỏi này trong question_bank
+        const isOwnExamQuestion = !isSharedQuestion;
         const bankPayload = toDbQuestionBankRow({
           ...q,
           id: qId,
+          orderIndex: isOwnExamQuestion ? qIdx : undefined,
           sourceExamId: oldQ.sourceExamId || targetExamId,
           sourceExamTitle: oldQ.sourceExamTitle || examMeta?.title,
           subject: oldQ.subject || examMeta?.subject || 'Công nghệ Thông tin',
@@ -3492,18 +3745,44 @@ export async function updateExamQuestionsDelta(
         if (existsInBank) {
           await safeDbUpdate(QUESTION_BANK_TABLE, bankPayload, 'id', qId);
           localQuestionBank = localQuestionBank.map((b) =>
-            b.id === qId ? { ...b, ...bankPayload, options: q.options, matchingPairs: q.matchingPairs, orderingItems: q.orderingItems, tfStatements: q.tfStatements, hotspotRegions: q.hotspotRegions, fillBlankItems: q.fillBlankItems } : b
+            b.id === qId
+              ? {
+                  ...b,
+                  ...bankPayload,
+                  orderIndex: isOwnExamQuestion ? qIdx : b.orderIndex,
+                  options: q.options,
+                  matchingPairs: q.matchingPairs,
+                  orderingItems: q.orderingItems,
+                  tfStatements: q.tfStatements,
+                  hotspotRegions: q.hotspotRegions,
+                  fillBlankItems: q.fillBlankItems,
+                }
+              : b
           );
         } else {
           await safeDbUpsert(QUESTION_BANK_TABLE, [bankPayload]);
-          localQuestionBank = [...localQuestionBank, { ...q, ...bankPayload, id: qId }];
+          localQuestionBank = [
+            ...localQuestionBank,
+            { ...q, ...bankPayload, id: qId, orderIndex: isOwnExamQuestion ? qIdx : q.orderIndex },
+          ];
         }
-        saveLocalData(STORAGE_KEYS.questionBank, localQuestionBank);
         notifyQuestionBank();
 
         updatedCount++;
       } else if (orderChanged) {
         await safeDbUpdate(EXAM_QUESTIONS_TABLE, { orderIndex: qIdx, updatedAt: now }, 'id', qId);
+        const belongsToThisExam = !oldQ.sourceExamId || oldQ.sourceExamId === examId;
+        if (belongsToThisExam && (localQuestionBank.some((b) => b.id === qId) || bankExistingIdSet.has(qId))) {
+          await safeDbUpdate(QUESTION_BANK_TABLE, { orderIndex: qIdx, updatedAt: now }, 'id', qId);
+          localQuestionBank = localQuestionBank.map((b) =>
+            b.id === qId ? { ...b, orderIndex: qIdx, updatedAt: now } : b
+          );
+        }
+        if (cachedEqOrderRefs.length > 0) {
+          cachedEqOrderRefs = cachedEqOrderRefs.map((ref) =>
+            ref.id === qId ? { ...ref, orderIndex: qIdx } : ref
+          );
+        }
         updatedCount++;
       }
     } else {
@@ -3565,7 +3844,7 @@ export async function updateExamQuestionsDelta(
         if (hsRows.length > 0) await safeDbUpsert(QUESTION_HOTSPOTS_TABLE, hsRows);
       }
 
-      await saveQuestionsToBank([{ ...q, id: qId }], {
+      await saveQuestionsToBank([{ ...q, id: qId, orderIndex: qIdx }], {
         sourceExamId: examId,
         sourceExamTitle: examMeta?.title,
         subject: examMeta?.subject,
@@ -3700,6 +3979,10 @@ export async function updateExam(id: string, data: Partial<Exam>): Promise<void>
     if (dbRes.error) {
       throw new Error(`Không thể lưu thông tin đề thi lên Turso: ${dbRes.error?.message || String(dbRes.error)}`);
     }
+  }
+
+  if (processedQuestions && processedQuestions.length > 0 && localQuestionBank.length > 0) {
+    notifyQuestionBank();
   }
 
   // Làm mới cache ngay lập tức với dữ liệu mới nhất & phát tín hiệu đồng bộ tới học sinh (0ms trên cùng trình duyệt, tức thì qua API)
