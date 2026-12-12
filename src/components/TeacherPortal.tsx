@@ -810,23 +810,7 @@ NOTIFY pgrst, 'reload schema';`;
     setExamSelectedClassIds(assignedClasses.map((c) => c.id));
     setExamIsPractice(false);
     setExamPracticeRandomCount(10);
-    // Khởi tạo sẵn 1 câu mẫu
-    setExamQuestions([
-      {
-        id: `q_${Date.now()}_1`,
-        type: 'single_choice',
-        title: 'Bộ nhớ RAM trong máy tính có đặc điểm nào sau đây?',
-        mediaType: 'none',
-        explanation: 'RAM là bộ nhớ truy xuất ngẫu nhiên và dữ liệu sẽ bị xóa khi mất nguồn điện.',
-        options: [
-          { id: 'opt_1', text: 'Là bộ nhớ chỉ đọc, không thể ghi dữ liệu' },
-          { id: 'opt_2', text: 'Là bộ nhớ khả biến, mất dữ liệu khi mất nguồn điện' },
-          { id: 'opt_3', text: 'Là thiết bị lưu trữ dữ liệu vĩnh viễn' },
-          { id: 'opt_4', text: 'Là thiết bị xử lý trung tâm của máy tính' },
-        ],
-        correctOptionId: 'opt_2',
-      },
-    ]);
+    setExamQuestions([]);
     setIsExamModalOpen(true);
   };
 

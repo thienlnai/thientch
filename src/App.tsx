@@ -21,7 +21,6 @@ import {
   subscribeExams,
   subscribeSubmissions,
   getStudentSubmissions,
-  seedInitialDataIfNeeded,
   releaseUserSession,
   subscribeSessionKick,
 } from './services/dbService.ts';
@@ -92,16 +91,6 @@ export default function App() {
       setSubmissions([]);
     }
   }, [currentUserRole, currentUserData?.id]);
-
-  // Check and seed initial data once only if database is completely empty
-  useEffect(() => {
-    if (users.length === 0 && schools.length === 0) {
-      const timer = setTimeout(() => {
-        seedInitialDataIfNeeded(users, schools);
-      }, 800);
-      return () => clearTimeout(timer);
-    }
-  }, [users.length === 0, schools.length === 0]);
 
   // Enforce 1 active device per user: auto-logout Device 1 when Device 2 logs in
   useEffect(() => {

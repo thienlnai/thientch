@@ -212,26 +212,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     if (initialExam?.questions && initialExam.questions.length > 0) {
       return initialExam.questions;
     }
-    if (initialExam?.id) {
-      // Đang chỉnh sửa đề thi đã có: tuyệt đối không ghi đè bằng 1 câu hỏi mẫu khi câu hỏi chưa kịp tải về
-      return [];
-    }
-    return [
-      {
-        id: `q_${Date.now()}_1`,
-        type: 'single_choice',
-        title: 'Trong hệ thống máy tính, bộ nhớ nào sau đây mất dữ liệu khi ngắt nguồn điện?',
-        mediaType: 'none',
-        explanation: 'RAM (Random Access Memory) là bộ nhớ khả biến, dữ liệu sẽ bị xóa sạch khi mất nguồn điện.',
-        options: [
-          { id: 'opt_1', text: 'ROM (Read Only Memory)' },
-          { id: 'opt_2', text: 'RAM (Random Access Memory)' },
-          { id: 'opt_3', text: 'Ổ đĩa cứng HDD' },
-          { id: 'opt_4', text: 'Ổ đĩa thể rắn SSD' },
-        ],
-        correctOptionId: 'opt_2',
-      },
-    ];
+    return [];
   });
 
   // Tự động nạp câu hỏi từ CSDL Turso nếu mở đề thi ở máy khác mà chưa có câu hỏi
