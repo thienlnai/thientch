@@ -1,4 +1,4 @@
-import { getTursoClient, executeWithRetry, sanitizeTursoUrl, sanitizeTursoToken, createTursoFetch } from '../src/lib/turso.ts';
+import { getTursoClient, executeWithRetry, sanitizeTursoUrl, sanitizeTursoToken, createTursoFetch } from './_turso.js';
 
 /**
  * =========================================================================

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getTursoClient, executeWithRetry } from '../src/lib/turso.ts';
+import { getTursoClient, executeWithRetry } from './_turso.js';
 
 /**
  * =========================================================================
