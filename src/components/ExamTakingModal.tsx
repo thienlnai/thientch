@@ -8,6 +8,7 @@ import {
 } from '../types/index.ts';
 import { 
   shuffleExamQuestionsAndOptions, 
+  prepareTeacherTestQuestions,
   calculateExamScore 
 } from '../utils/studentHelper.ts';
 import { autoSaveExamDraft, reportExamViolation } from '../services/dbService.ts';
@@ -95,10 +96,13 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
     return null;
   };
 
-  const initialDraft = loadSavedDraft();
+  const initialDraft = isTeacherTesting ? null : loadSavedDraft();
 
-  // Snapshot câu hỏi: nếu đã có bản nháp offline thì tái sử dụng đúng bộ câu hỏi và trật tự đã xáo trộn
+  // Snapshot câu hỏi: Giáo viên làm thử giữ nguyên thứ tự gốc; học sinh dùng bản nháp hoặc xáo trộn
   const [shuffledQuestions, setShuffledQuestions] = useState<ExamQuestion[]>(() => {
+    if (isTeacherTesting) {
+      return prepareTeacherTestQuestions(exam.questions);
+    }
     if (initialDraft?.shuffledQuestions && Array.isArray(initialDraft.shuffledQuestions) && initialDraft.shuffledQuestions.length > 0) {
       return initialDraft.shuffledQuestions;
     }
@@ -118,6 +122,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   const [attemptNumberState, setAttemptNumberState] = useState<number>(attemptNumber || 1);
   const [passedAttemptsCount, setPassedAttemptsCount] = useState<number>(initialPassedCount);
   const [isReviewingInline, setIsReviewingInline] = useState<boolean>(false);
+  const [reviewQuestionIndex, setReviewQuestionIndex] = useState<number>(0);
 
   const isRequirementMet = isTeacherTesting || (passedAttemptsCount >= targetPassCount);
   const passesRemaining = Math.max(0, targetPassCount - passedAttemptsCount);
@@ -170,6 +175,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
     setShowConfirmSubmit(false);
     setShowIncompleteModal(false);
     setIsReviewingInline(false);
+    setReviewQuestionIndex(0);
     setSubmissionResult(null);
     setAnswers({});
     answersRef.current = {};
@@ -187,18 +193,22 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
     if (passedAttemptsCountRef.current >= targetPassCount) {
       setPassedAttemptsCount(0);
     }
-    const nextShuffled = shuffleExamQuestionsAndOptions(
-      activeExam.questions,
-      activeExam.isPracticeTest,
-      activeExam.practiceRandomCount
-    );
+    const nextShuffled = isTeacherTesting
+      ? prepareTeacherTestQuestions(activeExam.questions)
+      : shuffleExamQuestionsAndOptions(
+          activeExam.questions,
+          activeExam.isPracticeTest,
+          activeExam.practiceRandomCount
+        );
     setShuffledQuestions(nextShuffled);
     shuffledQuestionsRef.current = nextShuffled;
     setAttemptNumberState((prev) => prev + 1);
     setTimerSessionId((prev) => prev + 1);
-    try {
-      localStorage.removeItem(draftStorageKey);
-    } catch {}
+    if (!isTeacherTesting) {
+      try {
+        localStorage.removeItem(draftStorageKey);
+      } catch {}
+    }
     enterFullscreen();
   };
 
@@ -310,7 +320,12 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   const [selectedLeftIdForClick, setSelectedLeftIdForClick] = useState<string | null>(null);
 
   // Lightbox Zoom state for question and option images
-  const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{
+    url: string;
+    title: string;
+    questionTitle?: string;
+    questionLabel?: string;
+  } | null>(null);
 
   // Đánh dấu câu hỏi cần xem lại (Flag for review)
   const [flaggedQuestions, setFlaggedQuestions] = useState<string[]>(() => {
@@ -323,22 +338,30 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   const toggleFlagQuestion = (qId: string) => {
     setFlaggedQuestions((prev) => {
       const next = prev.includes(qId) ? prev.filter((id) => id !== qId) : [...prev, qId];
-      try {
-        const raw = localStorage.getItem(draftStorageKey);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          parsed.flaggedQuestions = next;
-          localStorage.setItem(draftStorageKey, JSON.stringify(parsed));
-        }
-      } catch {}
+      if (!isTeacherTesting) {
+        try {
+          const raw = localStorage.getItem(draftStorageKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            parsed.flaggedQuestions = next;
+            localStorage.setItem(draftStorageKey, JSON.stringify(parsed));
+          }
+        } catch {}
+      }
       return next;
     });
   };
 
-  const handleOpenLightbox = (e: React.MouseEvent, url: string, title: string) => {
+  const handleOpenLightbox = (
+    e: React.MouseEvent,
+    url: string,
+    title: string,
+    questionTitle?: string,
+    questionLabel?: string
+  ) => {
     e.stopPropagation();
     e.preventDefault();
-    setLightboxImage({ url, title });
+    setLightboxImage({ url, title, questionTitle, questionLabel });
   };
 
   const handleCloseLightbox = () => {
@@ -809,13 +832,15 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                 const addedPairs = updatedQ.matchingPairs.filter((p) => !preservedLeftIds.has(p.id));
                 nextMatchingPairs = [...preservedLeft, ...addedPairs];
               }
-              if (oldQ.shuffledRightPairs && oldQ.shuffledRightPairs.length > 0) {
+              if (oldQ.shuffledRightPairs && oldQ.shuffledRightPairs.length > 0 && !isTeacherTesting) {
                 const preservedRight = oldQ.shuffledRightPairs
                   .map((p) => updatedPairMap.get(p.id))
                   .filter(Boolean) as NonNullable<ExamQuestion['matchingPairs']>;
                 const preservedRightIds = new Set(preservedRight.map((p) => p.id));
                 const addedRight = updatedQ.matchingPairs.filter((p) => !preservedRightIds.has(p.id));
                 nextShuffledRightPairs = [...preservedRight, ...addedRight];
+              } else if (isTeacherTesting) {
+                nextShuffledRightPairs = nextMatchingPairs;
               } else {
                 const tempShuffled = shuffleExamQuestionsAndOptions(
                   [{ ...updatedQ, matchingPairs: nextMatchingPairs }],
@@ -857,7 +882,9 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
               tfStatements: nextTfStatements,
               shuffledTfColumns:
                 updatedQ.type === 'true_false'
-                  ? oldQ.shuffledTfColumns || updatedQ.shuffledTfColumns
+                  ? isTeacherTesting
+                    ? ['true', 'false']
+                    : oldQ.shuffledTfColumns || updatedQ.shuffledTfColumns
                   : updatedQ.shuffledTfColumns,
             });
           } else {
@@ -867,16 +894,21 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
 
         const brandNewRaw = incomingQuestions.filter((q) => !seenIds.has(q.id));
         const brandNewShuffled =
-          brandNewRaw.length > 0 ? shuffleExamQuestionsAndOptions(brandNewRaw, false, 0) : [];
+          brandNewRaw.length > 0
+            ? isTeacherTesting
+              ? prepareTeacherTestQuestions(brandNewRaw)
+              : shuffleExamQuestionsAndOptions(brandNewRaw, false, 0)
+            : [];
 
         const targetCount =
-          initialExamProp.isPracticeTest && initialExamProp.practiceRandomCount
+          !isTeacherTesting && initialExamProp.isPracticeTest && initialExamProp.practiceRandomCount
             ? Math.min(initialExamProp.practiceRandomCount, incomingQuestions.length)
             : incomingQuestions.length;
 
-        const appendedNew = initialExamProp.isPracticeTest
-          ? brandNewShuffled.slice(0, Math.max(0, targetCount - mergedExisting.length))
-          : brandNewShuffled;
+        const appendedNew =
+          !isTeacherTesting && initialExamProp.isPracticeTest
+            ? brandNewShuffled.slice(0, Math.max(0, targetCount - mergedExisting.length))
+            : brandNewShuffled;
 
         const finalQuestions = [...mergedExisting, ...appendedNew];
         shuffledQuestionsRef.current = finalQuestions;
@@ -892,21 +924,23 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
             cleaned[qId] = prevAns[qId];
           });
           answersRef.current = cleaned;
-          try {
-            localStorage.setItem(
-              draftStorageKey,
-              JSON.stringify({
-                examId: initialExamProp.id,
-                studentId: currentUser.id,
-                answers: cleaned,
-                shuffledQuestions: finalQuestions,
-                timeRemaining: timeRemainingRef.current,
-                currentIndex: Math.min(currentIndexRef.current, Math.max(0, finalQuestions.length - 1)),
-                flaggedQuestions,
-                updatedAt: Date.now(),
-              })
-            );
-          } catch {}
+          if (!isTeacherTesting) {
+            try {
+              localStorage.setItem(
+                draftStorageKey,
+                JSON.stringify({
+                  examId: initialExamProp.id,
+                  studentId: currentUser.id,
+                  answers: cleaned,
+                  shuffledQuestions: finalQuestions,
+                  timeRemaining: timeRemainingRef.current,
+                  currentIndex: Math.min(currentIndexRef.current, Math.max(0, finalQuestions.length - 1)),
+                  flaggedQuestions,
+                  updatedAt: Date.now(),
+                })
+              );
+            } catch {}
+          }
           return cleaned;
         });
 
@@ -935,6 +969,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   // ================= 3. LƯU CÂU TRẢ LỜI CHO TỪNG DẠNG CÂU HỎI (OFFLINE-FIRST) =================
   // Không gọi API server mỗi khi học sinh click. Lưu ngay lập tức vào state & localStorage để bảo vệ bài thi.
   const saveDraftToLocalStorage = (updatedAnswers: Record<string, any>) => {
+    if (isTeacherTesting) return;
     try {
       localStorage.setItem(
         draftStorageKey,
@@ -1540,7 +1575,146 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
       )}
 
       {/* ================= MODAL HIỂN THỊ KẾT QUẢ SAU KHI NỘP BÀI ================= */}
-      {submissionResult && !isReviewingInline && (
+      {submissionResult && !isReviewingInline && isTeacherTesting && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in zoom-in-95 select-none">
+          <div className="w-full max-w-3xl max-h-[92vh] bg-white rounded-3xl shadow-2xl overflow-hidden text-slate-900 border border-slate-200 flex flex-col">
+            {/* Header GV làm thử */}
+            <div
+              className={`px-6 py-4 text-white flex flex-wrap items-center justify-between gap-3 shrink-0 ${
+                submissionResult.isPassed
+                  ? 'bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700'
+                  : 'bg-gradient-to-r from-indigo-700 via-blue-700 to-indigo-800'
+              }`}
+            >
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[11px] font-bold tracking-wide mb-1">
+                  <span>CHẾ ĐỘ GIÁO VIÊN LÀM THỬ • KHÔNG LƯU VÀO CƠ SỞ DỮ LIỆU</span>
+                </div>
+                <h2 className="text-lg sm:text-xl font-black tracking-tight">
+                  Kết Quả Chấm Điểm &amp; Đáp Án Từng Câu
+                </h2>
+              </div>
+
+              <div className="text-right bg-white/15 px-4 py-2 rounded-2xl border border-white/25">
+                <div className="text-2xl font-black font-mono leading-none">
+                  {submissionResult.score}
+                  <span className="text-xs font-normal text-white/80">
+                    {' '}
+                    / {submissionResult.maxScore || exam.totalScore || 1000}đ
+                  </span>
+                </div>
+                <div className="text-[11px] font-semibold text-white/90 mt-1">
+                  Đúng{' '}
+                  {
+                    shuffledQuestions.filter(
+                      (q) => submissionResult.questionResults?.[q.id]?.isCorrect
+                    ).length
+                  }
+                  /{shuffledQuestions.length} câu •{' '}
+                  {submissionResult.isPassed ? 'Đạt chuẩn' : 'Chưa đạt chuẩn'}
+                </div>
+              </div>
+            </div>
+
+            {/* Danh sách từng câu: Hiển thị Đúng / Sai rõ ràng, nhấp vào để xem chi tiết đáp án */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-2.5 bg-slate-50/60">
+              <div className="flex items-center justify-between text-xs text-slate-600 pb-1">
+                <span className="font-bold uppercase tracking-wider text-slate-700">
+                  Kết quả chi tiết từng câu hỏi (Nhấp vào câu bất kỳ để xem đáp án đúng/sai):
+                </span>
+              </div>
+              {shuffledQuestions.map((q, qIdx) => {
+                const res = submissionResult.questionResults?.[q.id];
+                const isCorrect = Boolean(res?.isCorrect);
+                const maxQScore = res?.maxScore ?? 0;
+                const earnedQScore = res?.earnedScore ?? 0;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => {
+                      setReviewQuestionIndex(qIdx);
+                      setIsReviewingInline(true);
+                    }}
+                    className={`w-full text-left p-3 sm:p-3.5 rounded-2xl border transition-all cursor-pointer flex items-start sm:items-center justify-between gap-3 hover:shadow-sm ${
+                      isCorrect
+                        ? 'bg-emerald-50/70 border-emerald-300 hover:bg-emerald-50'
+                        : 'bg-rose-50/70 border-rose-300 hover:bg-rose-50'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <span
+                        className={`w-7 h-7 rounded-lg font-mono text-xs font-black flex items-center justify-center shrink-0 text-white ${
+                          isCorrect ? 'bg-emerald-600' : 'bg-rose-600'
+                        }`}
+                      >
+                        {qIdx + 1}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs sm:text-sm font-bold text-slate-900 line-clamp-2 whitespace-pre-wrap break-words">
+                          {q.title || `Câu hỏi ${qIdx + 1}`}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Nhấp để xem đáp án đúng &amp; phần đã chọn
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`px-2.5 py-1 rounded-xl text-xs font-bold border ${
+                          isCorrect
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                            : 'bg-rose-100 text-rose-800 border-rose-300'
+                        }`}
+                      >
+                        {isCorrect ? `✓ Đúng (+${earnedQScore}đ)` : `✕ Sai (${earnedQScore}/${maxQScore}đ)`}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Footer thao tác GV làm thử */}
+            <div className="px-5 py-3.5 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleRetakeExam}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Làm Thử Lại</span>
+              </button>
+
+              <div className="flex items-center gap-2.5 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewQuestionIndex(0);
+                    setIsReviewingInline(true);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>Xem Chi Tiết Đáp Án Từng Câu</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleFinishAndClose}
+                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  <span>Hoàn Tất &amp; Đóng</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {submissionResult && !isReviewingInline && !isTeacherTesting && (
         <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in zoom-in-95 select-none">
           <div className="w-full max-w-lg bg-white rounded-3xl shadow-2xl overflow-hidden text-slate-900 border border-slate-200">
             {/* Header popup */}
@@ -1711,11 +1885,13 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
       {/* MODAL XEM LẠI ĐÁP ÁN INLINE (Giữ nguyên Fullscreen, tắt nút thoát, thay bằng nút Làm Lại Đề Thi - Requirement 3 & 4) */}
       {submissionResult && isReviewingInline && (
         <ExamReviewModal
+          key={`review_${submissionResult.id}_${reviewQuestionIndex}`}
           submission={submissionResult}
           isStudent={!isTeacherTesting}
+          initialQuestionIndex={reviewQuestionIndex}
           onClose={() => setIsReviewingInline(false)}
           exam={exam}
-          isRequiredPassEnforced={!isRequirementMet}
+          isRequiredPassEnforced={!isTeacherTesting && !isRequirementMet}
           onRetakeExam={handleRetakeExam}
           requiredPassCount={targetPassCount}
           passedAttemptsCount={passedAttemptsCount}
@@ -1751,10 +1927,16 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                   {'studentCode' in currentUser && ` (SBD: ${currentUser.studentCode})`}
                 </span>
               )}
-              {exam.isPracticeTest && (
-                <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 font-bold">
-                  Thi Thử Ngẫu Nhiên
+              {isTeacherTesting ? (
+                <span className="px-2 py-0.5 rounded-md bg-purple-100 text-purple-900 border border-purple-300 font-bold">
+                  GV Làm Thử (Không xáo trộn • Không lưu CSDL)
                 </span>
+              ) : (
+                exam.isPracticeTest && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 font-bold">
+                    Thi Thử Ngẫu Nhiên
+                  </span>
+                )
               )}
             </div>
           </div>
@@ -1952,36 +2134,65 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
 
               {/* 2. Cuộn nội dung câu hỏi & đáp án (Phẳng phiu, ẩn hoàn toàn thanh cuộn UI) */}
               <div className="flex-1 overflow-y-auto p-6 lg:p-7 space-y-6 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-                {/* Đề bài: font-weight 600/700, size 18px-20px, line-height 1.6, màu Charcoal / Slate-900 */}
-                <div className="space-y-3">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                    <HelpCircle className="w-4 h-4 text-blue-700" />
-                    <span>Nội dung đề bài:</span>
-                  </div>
-                  <div className="text-lg lg:text-xl font-bold text-slate-900 leading-relaxed tracking-tight whitespace-pre-wrap break-words">
-                    {currentQ.title}
-                  </div>
-                </div>
-
-                {/* Phương tiện bổ trợ: Ảnh phóng to hoặc Video */}
-                {currentQ.mediaType === 'image' && currentQ.mediaUrl && (
-                  <div className="rounded-lg overflow-hidden border border-slate-200 bg-slate-50/50 p-2.5">
-                    <div
-                      onClick={(e) =>
-                        handleOpenLightbox(e, currentQ.mediaUrl!, `Hình ảnh câu hỏi ${currentIndex + 1}`)
-                      }
-                      className="group/qimg relative inline-block cursor-zoom-in max-w-full"
-                      title="Nhấp để phóng to hình ảnh câu hỏi"
-                    >
-                      <img
-                        src={currentQ.mediaUrl}
-                        alt="Hình ảnh câu hỏi"
-                        className="max-h-72 mx-auto object-contain rounded-md transition-all duration-200 group-hover/qimg:brightness-105 group-hover/qimg:ring-2 group-hover/qimg:ring-blue-400 group-hover/qimg:shadow-md"
-                      />
-                      <div className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-slate-900/85 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md opacity-0 group-hover/qimg:opacity-100 transition-opacity pointer-events-none backdrop-blur-xs">
-                        <ZoomIn className="w-3.5 h-3.5" />
-                        <span>Phóng to</span>
+                {/* Đề bài & Hình ảnh nằm trên cùng 1 hàng ngang khi câu hỏi có cả chữ và ảnh */}
+                {currentQ.mediaType === 'image' && currentQ.mediaUrl ? (
+                  <div className="flex flex-col sm:flex-row items-start justify-between gap-4 sm:gap-5">
+                    <div className="flex-1 min-w-0 space-y-2.5">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                        <HelpCircle className="w-4 h-4 text-blue-700" />
+                        <span>Nội dung đề bài:</span>
                       </div>
+                      <div className="text-lg lg:text-xl font-bold text-slate-900 leading-relaxed tracking-tight whitespace-pre-wrap break-words">
+                        {currentQ.title}
+                      </div>
+                    </div>
+
+                    <div className="w-full sm:w-52 md:w-60 shrink-0 rounded-xl border border-slate-200 bg-slate-50/70 p-2 flex flex-col items-center gap-2">
+                      <div
+                        onClick={(e) =>
+                          handleOpenLightbox(
+                            e,
+                            currentQ.mediaUrl!,
+                            `Hình ảnh câu hỏi ${currentIndex + 1}`,
+                            currentQ.title,
+                            `Câu hỏi ${currentIndex + 1} / ${totalQuestions}`
+                          )
+                        }
+                        className="group/qimg relative w-full cursor-zoom-in flex items-center justify-center"
+                        title="Nhấp để phóng to hình ảnh câu hỏi"
+                      >
+                        <img
+                          src={currentQ.mediaUrl}
+                          alt="Hình ảnh câu hỏi"
+                          className="max-h-40 sm:max-h-44 w-full object-contain rounded-lg transition-all duration-200 group-hover/qimg:brightness-105 group-hover/qimg:ring-2 group-hover/qimg:ring-blue-400"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) =>
+                          handleOpenLightbox(
+                            e,
+                            currentQ.mediaUrl!,
+                            `Hình ảnh câu hỏi ${currentIndex + 1}`,
+                            currentQ.title,
+                            `Câu hỏi ${currentIndex + 1} / ${totalQuestions}`
+                          )
+                        }
+                        className="w-full py-1.5 px-3 rounded-lg bg-slate-900 hover:bg-blue-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                        <span>Phóng to hình ảnh</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                      <HelpCircle className="w-4 h-4 text-blue-700" />
+                      <span>Nội dung đề bài:</span>
+                    </div>
+                    <div className="text-lg lg:text-xl font-bold text-slate-900 leading-relaxed tracking-tight whitespace-pre-wrap break-words">
+                      {currentQ.title}
                     </div>
                   </div>
                 )}
@@ -2304,7 +2515,9 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                         <div className="space-y-2.5">
                           <div className="flex items-center justify-between pb-1 border-b border-slate-200 text-xs font-bold text-slate-700 uppercase tracking-wider">
                             <span>CỘT B (THẢ VÀO ĐÂY)</span>
-                            <span className="text-[11px] text-emerald-700 font-mono font-bold">Đã đảo vị trí</span>
+                            <span className="text-[11px] text-emerald-700 font-mono font-bold">
+                              {isTeacherTesting ? 'Thứ tự gốc (GV)' : 'Đã đảo vị trí'}
+                            </span>
                           </div>
 
                           <div className="space-y-2">
@@ -2530,7 +2743,9 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                     <div className="space-y-3">
                       <div className="text-xs text-amber-900 bg-amber-50/80 p-2.5 rounded-lg border border-amber-200 flex items-center justify-between gap-2">
                         <span>ℹ️ <strong>Lưu ý:</strong> Đánh giá tính Đúng hoặc Sai cho mỗi nhận định dưới đây.</span>
-                        <span className="text-[11px] font-mono text-amber-800 font-bold">Đã đảo đáp án</span>
+                        <span className="text-[11px] font-mono text-amber-800 font-bold">
+                          {isTeacherTesting ? 'Thứ tự gốc (GV)' : 'Đã đảo đáp án'}
+                        </span>
                       </div>
                       <div className="overflow-x-auto rounded-lg border border-slate-200 shadow-2xs">
                         <table className="w-full text-left text-xs sm:text-sm">
@@ -2605,6 +2820,8 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
                     <div className="space-y-3 bg-white p-3 rounded-lg border border-slate-200 shadow-2xs">
                       <HotspotCanvas
                         imageUrl={currentQ.hotspotImageUrl}
+                        questionTitle={currentQ.title}
+                        questionLabel={`Câu hỏi ${currentIndex + 1} / ${totalQuestions}`}
                         isStudent={true}
                         studentClicks={answers[currentQ.id] || []}
                         onStudentClicksChange={(clicks) => updateAnswer(currentQ.id, clicks)}
@@ -3069,6 +3286,11 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
         isOpen={Boolean(lightboxImage)}
         imageUrl={lightboxImage?.url || null}
         title={lightboxImage?.title}
+        questionTitle={lightboxImage?.questionTitle || currentQ?.title}
+        questionLabel={
+          lightboxImage?.questionLabel ||
+          (currentQ ? `Câu hỏi ${currentIndex + 1} / ${totalQuestions}` : undefined)
+        }
         onClose={handleCloseLightbox}
       />
     </div>

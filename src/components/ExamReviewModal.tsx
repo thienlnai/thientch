@@ -36,6 +36,7 @@ interface ExamReviewModalProps {
   requiredPassCount?: number;
   passedAttemptsCount?: number;
   isStudent?: boolean;
+  initialQuestionIndex?: number;
 }
 
 export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
@@ -50,6 +51,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
   requiredPassCount = 1,
   passedAttemptsCount = 0,
   isStudent,
+  initialQuestionIndex = 0,
 }) => {
   const [submission, setSubmission] = useState<ExamSubmission>(initialSubmission);
 
@@ -65,7 +67,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
       .sort((a, b) => (a.attemptNumber || 0) - (b.attemptNumber || 0));
   }, [allSubmissions, submission.examId, submission.studentId]);
 
-  const [selectedQuestionIndex, setSelectedQuestionIndex] = useState(0);
+  const [selectedQuestionIndex, setSelectedQuestionIndex] = useState(initialQuestionIndex);
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
   const [loadedExam, setLoadedExam] = useState<Exam | null>(null);
 
@@ -87,12 +89,23 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
   }, [selectedQuestionIndex]);
 
   // Lightbox Zoom state for review images
-  const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{
+    url: string;
+    title: string;
+    questionTitle?: string;
+    questionLabel?: string;
+  } | null>(null);
 
-  const handleOpenLightbox = (e: React.MouseEvent, url: string, title: string) => {
+  const handleOpenLightbox = (
+    e: React.MouseEvent,
+    url: string,
+    title: string,
+    questionTitle?: string,
+    questionLabel?: string
+  ) => {
     e.stopPropagation();
     e.preventDefault();
-    setLightboxImage({ url, title });
+    setLightboxImage({ url, title, questionTitle, questionLabel });
   };
 
   const handleCloseLightbox = () => {
@@ -170,13 +183,17 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
     );
   }, [allSubmissions, submission.examId, submission.studentId, targetReqPass]);
 
-  // Xác định xem lần thi này có bắt buộc làm đạt hay không:
+  // Quyền học sinh: Mặc định là học sinh nếu không có quyền xóa onDelete hoặc isStudent được truyền vào
+  const isStudentUser = isStudent !== undefined ? isStudent : !onDelete;
+
+  // Xác định xem lần thi này có bắt buộc làm đạt hay không (chỉ áp dụng cho học sinh, không áp dụng cho giáo viên xem lại/làm thử):
   const isEnforced = useMemo(() => {
+    if (!isStudentUser || submission.isTeacherTesting) return false;
     if (isRequiredPassEnforced) return true;
     if (!submission.isPassed && targetReqPass >= 1) return true;
     if (cycleStats && !cycleStats.isLatestCycleCompleted) return true;
     return false;
-  }, [isRequiredPassEnforced, submission.isPassed, targetReqPass, cycleStats]);
+  }, [isStudentUser, submission.isTeacherTesting, isRequiredPassEnforced, submission.isPassed, targetReqPass, cycleStats]);
 
   const currentPassCount = useMemo(() => {
     if (cycleStats) {
@@ -185,9 +202,6 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
     }
     return passedAttemptsCount;
   }, [cycleStats, submission.isPassed, passedAttemptsCount, targetReqPass]);
-
-  // Quyền học sinh: Mặc định là học sinh nếu không có quyền xóa onDelete hoặc isStudent được truyền vào
-  const isStudentUser = isStudent !== undefined ? isStudent : !onDelete;
 
   // Cảnh báo vi phạm phím tắt & an ninh phòng thi cho học sinh
   const [violationCount, setViolationCount] = useState<number>(submission.violationCount || 0);
@@ -556,7 +570,7 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                     {submission.score}
                   </span>
                   <span className="text-[9px] sm:text-xs font-bold text-white/80 font-mono">
-                    /1000đ
+                    /{submission.maxScore || 1000}đ
                   </span>
                 </div>
                 <div className="hidden sm:block">
@@ -971,29 +985,53 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                   )}
                 </div>
 
-                {/* Tiêu đề câu hỏi: Font chữ rõ ràng, đậm nét, chuẩn kích thước */}
-                <div className="text-base sm:text-lg font-bold text-slate-900 leading-relaxed font-sans whitespace-pre-wrap break-words">
-                  {currentQ.title}
-                </div>
-
-                {/* Media ảnh hoặc video */}
-                {currentQ.mediaUrl && currentQ.mediaType !== 'video' && (
-                  <div className="p-2.5 rounded-2xl bg-slate-50 border border-slate-200 shadow-xs">
-                    <div
-                      onClick={(e) => handleOpenLightbox(e, currentQ.mediaUrl!, `Hình ảnh câu hỏi ${selectedQuestionIndex + 1}`)}
-                      className="group/qimg relative inline-block cursor-zoom-in max-w-full"
-                      title="Nhấp để phóng to hình ảnh câu hỏi"
-                    >
-                      <img
-                        src={currentQ.mediaUrl}
-                        alt="Ảnh câu hỏi"
-                        className="max-h-64 mx-auto object-contain rounded-xl transition-all duration-200 group-hover/qimg:brightness-105 group-hover/qimg:ring-2 group-hover/qimg:ring-indigo-400"
-                      />
-                      <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-slate-900/85 text-white text-[11px] font-bold flex items-center gap-1 shadow-md opacity-0 group-hover/qimg:opacity-100 transition-opacity pointer-events-none backdrop-blur-xs">
-                        <ZoomIn className="w-3 h-3" />
-                        <span>Phóng to</span>
-                      </div>
+                {/* Tiêu đề câu hỏi & Hình ảnh minh họa cùng 1 hàng ngang nếu có ảnh */}
+                {currentQ.mediaUrl && currentQ.mediaType !== 'video' ? (
+                  <div className="flex flex-col sm:flex-row items-start justify-between gap-4">
+                    <div className="flex-1 min-w-0 text-base sm:text-lg font-bold text-slate-900 leading-relaxed font-sans whitespace-pre-wrap break-words">
+                      {currentQ.title}
                     </div>
+                    <div className="w-full sm:w-48 md:w-56 shrink-0 p-2 rounded-2xl bg-slate-50 border border-slate-200 shadow-xs flex flex-col items-center gap-2">
+                      <div
+                        onClick={(e) =>
+                          handleOpenLightbox(
+                            e,
+                            currentQ.mediaUrl!,
+                            `Hình ảnh câu hỏi ${selectedQuestionIndex + 1}`,
+                            currentQ.title,
+                            `Câu hỏi ${selectedQuestionIndex + 1} / ${questions.length}`
+                          )
+                        }
+                        className="group/qimg relative w-full cursor-zoom-in flex items-center justify-center"
+                        title="Nhấp để phóng to hình ảnh câu hỏi"
+                      >
+                        <img
+                          src={currentQ.mediaUrl}
+                          alt="Ảnh câu hỏi"
+                          className="max-h-36 sm:max-h-40 w-full object-contain rounded-xl transition-all duration-200 group-hover/qimg:brightness-105 group-hover/qimg:ring-2 group-hover/qimg:ring-indigo-400"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) =>
+                          handleOpenLightbox(
+                            e,
+                            currentQ.mediaUrl!,
+                            `Hình ảnh câu hỏi ${selectedQuestionIndex + 1}`,
+                            currentQ.title,
+                            `Câu hỏi ${selectedQuestionIndex + 1} / ${questions.length}`
+                          )
+                        }
+                        className="w-full py-1.5 px-2.5 rounded-xl bg-slate-900 hover:bg-indigo-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                        <span>Phóng to</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-base sm:text-lg font-bold text-slate-900 leading-relaxed font-sans whitespace-pre-wrap break-words">
+                    {currentQ.title}
                   </div>
                 )}
 
@@ -1615,6 +1653,8 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
                   <div className="space-y-3">
                     <HotspotCanvas
                       imageUrl={currentQ.hotspotImageUrl}
+                      questionTitle={currentQ.title}
+                      questionLabel={`Câu hỏi ${selectedQuestionIndex + 1} / ${questions.length}`}
                       regions={currentQ.hotspotRegions || []}
                       isReview={true}
                       reviewClickResults={
@@ -1775,6 +1815,11 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
         isOpen={Boolean(lightboxImage)}
         imageUrl={lightboxImage?.url || null}
         title={lightboxImage?.title}
+        questionTitle={lightboxImage?.questionTitle || currentQ?.title}
+        questionLabel={
+          lightboxImage?.questionLabel ||
+          (currentQ ? `Câu hỏi ${selectedQuestionIndex + 1} / ${questions.length}` : undefined)
+        }
         onClose={handleCloseLightbox}
       />
 

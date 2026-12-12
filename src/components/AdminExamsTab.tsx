@@ -45,7 +45,8 @@ import {
   Video as VideoIcon,
   HelpCircle,
   Info,
-  Database
+  Database,
+  ZoomIn
 } from 'lucide-react';
 import {
   addExam,
@@ -58,6 +59,7 @@ import {
 import { ExamEditorModal } from './ExamEditorModal.tsx';
 import { ExamTakingModal } from './ExamTakingModal.tsx';
 import { HotspotCanvas } from './HotspotCanvas.tsx';
+import { ImageLightboxModal } from './ImageLightboxModal.tsx';
 import { QuestionBankModal } from './QuestionBankModal.tsx';
 import { Pagination } from './Pagination.tsx';
 import { 
@@ -115,6 +117,12 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
 
   const [examToTest, setExamToTest] = useState<Exam | null>(null);
   const [examToViewQuestions, setExamToViewQuestions] = useState<Exam | null>(null);
+  const [previewLightbox, setPreviewLightbox] = useState<{
+    url: string;
+    title: string;
+    questionTitle?: string;
+    questionLabel?: string;
+  } | null>(null);
 
   const [isMergeModalOpen, setIsMergeModalOpen] = useState(false);
   const [mergeSubjectFilter, setMergeSubjectFilter] = useState<string>('all');
@@ -1211,9 +1219,10 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
           currentUser={currentUser}
           isTeacherTesting={true}
           onClose={() => setExamToTest(null)}
-          onSubmitSuccess={(_submission) => {
-            showToast('Đã hoàn thành lượt làm thử nghiệm đề thi với vai trò Quản trị viên!');
-            setExamToTest(null);
+          onSubmitSuccess={(submission) => {
+            showToast(
+              `Hoàn thành làm thử (không lưu CSDL): ${submission.score}/${examToTest.totalScore || 1000}đ`
+            );
           }}
         />
       )}
@@ -1280,16 +1289,47 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                       </div>
                     </div>
 
-                    {/* Question Title */}
-                    <p className="font-bold text-slate-900 text-sm leading-relaxed whitespace-pre-wrap break-words">
-                      {q.title}
-                    </p>
-
-                    {/* Image / Video Media */}
-                    {q.mediaType === 'image' && q.mediaUrl && (
-                      <div className="rounded-xl overflow-hidden border border-slate-200 max-w-md">
-                        <img src={q.mediaUrl} alt="Hình minh họa" className="w-full object-cover max-h-64" />
+                    {/* Question Title & Image side-by-side when both exist */}
+                    {q.mediaType === 'image' && q.mediaUrl ? (
+                      <div className="flex flex-col sm:flex-row items-start justify-between gap-4">
+                        <p className="flex-1 min-w-0 font-bold text-slate-900 text-sm leading-relaxed whitespace-pre-wrap break-words">
+                          {q.title}
+                        </p>
+                        <div className="w-full sm:w-44 shrink-0 rounded-xl border border-slate-200 bg-white p-1.5 flex flex-col items-center gap-1.5">
+                          <img
+                            src={q.mediaUrl}
+                            alt="Hình minh họa"
+                            onClick={() =>
+                              setPreviewLightbox({
+                                url: q.mediaUrl!,
+                                title: `Hình ảnh câu hỏi ${idx + 1}`,
+                                questionTitle: q.title,
+                                questionLabel: `Câu ${idx + 1}`,
+                              })
+                            }
+                            className="w-full object-contain max-h-32 rounded-lg cursor-zoom-in hover:brightness-105"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewLightbox({
+                                url: q.mediaUrl!,
+                                title: `Hình ảnh câu hỏi ${idx + 1}`,
+                                questionTitle: q.title,
+                                questionLabel: `Câu ${idx + 1}`,
+                              })
+                            }
+                            className="w-full py-1 px-2 rounded-lg bg-slate-900 hover:bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <ZoomIn className="w-3 h-3" />
+                            <span>Phóng to</span>
+                          </button>
+                        </div>
                       </div>
+                    ) : (
+                      <p className="font-bold text-slate-900 text-sm leading-relaxed whitespace-pre-wrap break-words">
+                        {q.title}
+                      </p>
                     )}
                     {q.mediaType === 'video' && q.mediaUrl && (
                       <div className="rounded-xl overflow-hidden border border-slate-200 max-w-md">
@@ -1453,6 +1493,8 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                         <div className="max-w-md border border-slate-200 rounded-xl overflow-hidden">
                           <HotspotCanvas
                             imageUrl={q.hotspotImageUrl}
+                            questionTitle={q.title}
+                            questionLabel={`Câu ${idx + 1}`}
                             regions={q.hotspotRegions || []}
                             isReview={true}
                           />
@@ -2010,6 +2052,15 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
         isOpen={isQuestionBankOpen}
         onClose={() => setIsQuestionBankOpen(false)}
         isAdmin={true}
+      />
+
+      <ImageLightboxModal
+        isOpen={Boolean(previewLightbox)}
+        imageUrl={previewLightbox?.url || null}
+        title={previewLightbox?.title}
+        questionTitle={previewLightbox?.questionTitle}
+        questionLabel={previewLightbox?.questionLabel}
+        onClose={() => setPreviewLightbox(null)}
       />
 
     </div>

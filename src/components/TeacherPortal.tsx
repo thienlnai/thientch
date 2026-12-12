@@ -3994,8 +3994,9 @@ NOTIFY pgrst, 'reload schema';`;
           isTeacherTesting={true} // ĐẶC BIỆT: KHÔNG TÍNH THỜI GIAN LÀM BÀI
           onClose={() => setTestingExam(null)}
           onSubmitSuccess={(sub) => {
-            showToast(`Giáo viên làm thử hoàn tất! Điểm: ${sub.score}/1000`);
-            setTestingExam(null);
+            showToast(
+              `Hoàn thành làm thử (không lưu CSDL): ${sub.score}/${testingExam.totalScore || 1000}đ`
+            );
           }}
         />
       )}

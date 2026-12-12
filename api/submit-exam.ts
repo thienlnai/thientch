@@ -58,6 +58,15 @@ export default async function handler(req: any, res: any) {
       });
     }
 
+    // Chế độ giáo viên làm thử: Tuyệt đối không lưu kết quả vào cơ sở dữ liệu
+    if (submission.isTeacherTesting) {
+      return res.status(200).json({
+        success: true,
+        skippedDatabaseSave: true,
+        message: 'Chế độ giáo viên làm thử không lưu kết quả vào cơ sở dữ liệu.',
+      });
+    }
+
     const subId = submission.id || `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const nowIso = submission.submittedAt || new Date().toISOString();
     const dateKey = submission.dateKey || nowIso.split('T')[0];

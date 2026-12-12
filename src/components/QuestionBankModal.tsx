@@ -26,8 +26,10 @@ import {
   Trash2,
   AlertTriangle,
   ShieldCheck,
-  Loader2
+  Loader2,
+  ZoomIn
 } from 'lucide-react';
+import { ImageLightboxModal } from './ImageLightboxModal.tsx';
 
 interface QuestionBankModalProps {
   isOpen: boolean;
@@ -60,6 +62,12 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
   const [isBulkDeletingConfirm, setIsBulkDeletingConfirm] = useState(false);
   const [isDeletingLoading, setIsDeletingLoading] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [previewLightbox, setPreviewLightbox] = useState<{
+    url: string;
+    title?: string;
+    questionTitle?: string;
+    questionLabel?: string;
+  } | null>(null);
 
   const showFeedback = (text: string, type: 'success' | 'error' = 'success') => {
     setFeedbackMsg({ text, type });
@@ -477,23 +485,59 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
                       )}
                     </div>
 
-                    <h4 className="text-xs sm:text-sm font-bold text-slate-800 leading-snug whitespace-pre-wrap break-words">
-                      {q.title || 'Câu hỏi chưa đặt tiêu đề'}
-                    </h4>
+                    <div
+                      className={
+                        q.mediaUrl && q.mediaType !== 'video'
+                          ? 'flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4 pt-0.5'
+                          : ''
+                      }
+                    >
+                      <h4 className="flex-1 min-w-0 text-xs sm:text-sm font-bold text-slate-800 leading-snug whitespace-pre-wrap break-words">
+                        {q.title || 'Câu hỏi chưa đặt tiêu đề'}
+                      </h4>
 
-                    {/* Hiển thị ảnh câu hỏi nếu có (GitHub Raw URL) */}
-                    {q.mediaUrl && (
-                      <div className="pt-1">
-                        <img 
-                          src={q.mediaUrl} 
-                          alt="Ảnh minh họa câu hỏi" 
-                          className="max-h-40 rounded-xl border border-slate-200 object-contain bg-slate-50 p-1"
-                          onError={(e) => {
-                            (e.target as HTMLElement).style.display = 'none';
-                          }}
-                        />
-                      </div>
-                    )}
+                      {/* Hiển thị ảnh câu hỏi nhỏ gọn cùng hàng ngang + nút phóng to */}
+                      {q.mediaUrl && q.mediaType !== 'video' && (
+                        <div className="shrink-0 w-full sm:w-44 md:w-48 flex flex-col gap-1.5">
+                          <div
+                            onClick={() =>
+                              setPreviewLightbox({
+                                url: q.mediaUrl!,
+                                title: `Hình ảnh minh họa - Câu #${idx + 1}`,
+                                questionTitle: q.title,
+                                questionLabel: `Câu hỏi #${idx + 1}`,
+                              })
+                            }
+                            className="relative group rounded-xl overflow-hidden border border-slate-200 bg-slate-50 cursor-zoom-in p-1 flex items-center justify-center"
+                            title="Nhấn để phóng to hình ảnh và xem cùng nội dung câu hỏi"
+                          >
+                            <img
+                              src={q.mediaUrl}
+                              alt="Ảnh minh họa câu hỏi"
+                              className="max-h-32 w-auto max-w-full rounded-lg object-contain transition-transform duration-200 group-hover:scale-[1.03]"
+                              onError={(e) => {
+                                (e.target as HTMLElement).style.display = 'none';
+                              }}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewLightbox({
+                                url: q.mediaUrl!,
+                                title: `Hình ảnh minh họa - Câu #${idx + 1}`,
+                                questionTitle: q.title,
+                                questionLabel: `Câu hỏi #${idx + 1}`,
+                              })
+                            }
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-indigo-700 border border-slate-200 hover:border-indigo-300 text-[11px] font-bold transition-all cursor-pointer"
+                          >
+                            <ZoomIn className="w-3.5 h-3.5" />
+                            <span>Phóng to</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
 
                     {/* Preview summary of options or details */}
                     {q.type === 'single_choice' && q.options && (
@@ -755,6 +799,15 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
         )}
 
       </div>
+
+      <ImageLightboxModal
+        isOpen={Boolean(previewLightbox)}
+        imageUrl={previewLightbox?.url || null}
+        title={previewLightbox?.title}
+        questionTitle={previewLightbox?.questionTitle}
+        questionLabel={previewLightbox?.questionLabel}
+        onClose={() => setPreviewLightbox(null)}
+      />
     </div>
   );
 };

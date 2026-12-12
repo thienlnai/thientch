@@ -4283,6 +4283,11 @@ export async function submitExamBatch(data: ExamSubmission | Omit<ExamSubmission
     dateKey,
   };
 
+  // Giáo viên làm thử: Tuyệt đối không lưu vào cơ sở dữ liệu hoặc danh sách bài nộp
+  if ((newSubmission as any).isTeacherTesting) {
+    return newSubmission;
+  }
+
   // 1. CẬP NHẬT STATE & LOCAL CACHE NGAY TỨC THÌ (0ms latency cho thí sinh)
   const existingIdx = localSubmissions.findIndex((s) => s.id === newSubmission.id);
   if (existingIdx >= 0) {

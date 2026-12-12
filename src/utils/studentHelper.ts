@@ -329,6 +329,39 @@ export function shuffleExamQuestionsAndOptions(
 }
 
 /**
+ * Chuẩn bị bộ đề cho chế độ Giáo Viên làm thử:
+ * - Giữ nguyên 100% thứ tự câu hỏi và thứ tự tất cả các đáp án như lúc giáo viên soạn đề.
+ */
+export function prepareTeacherTestQuestions(questions: ExamQuestion[]): ExamQuestion[] {
+  return (questions || []).map((q) => {
+    const copy: ExamQuestion = { ...q };
+
+    if (q.options) {
+      copy.options = [...q.options];
+    }
+    if (q.matchingPairs) {
+      copy.matchingPairs = [...q.matchingPairs];
+      copy.shuffledRightPairs = [...q.matchingPairs];
+    }
+    if (q.orderingItems) {
+      copy.orderingItems = [...q.orderingItems];
+    }
+    if (q.fillBlankItems) {
+      copy.fillBlankItems = q.fillBlankItems.map((item) => ({
+        ...item,
+        options: [...(item.options || [])],
+      }));
+    }
+    if (q.tfStatements) {
+      copy.tfStatements = [...q.tfStatements];
+      copy.shuffledTfColumns = ['true', 'false'];
+    }
+
+    return copy;
+  });
+}
+
+/**
  * Chấm điểm cho 1 câu hỏi cụ thể theo 7 dạng câu hỏi
  */
 export function evaluateQuestionAnswer(
