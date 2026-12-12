@@ -1,5 +1,27 @@
-User-agent: *
-Allow: /
-Disallow: /api/
+# Chặn Googlebot và các bot quét trang để giảm CDN Requests trên Vercel
+User-agent: Googlebot
+Disallow: /
 
-Sitemap: https://thientch.vercel.app/sitemap.xml
+User-agent: Googlebot-Image
+Disallow: /
+
+User-agent: Googlebot-News
+Disallow: /
+
+User-agent: Googlebot-Video
+Disallow: /
+
+User-agent: Google-InspectionTool
+Disallow: /
+
+User-agent: GoogleOther
+Disallow: /
+
+User-agent: AdsBot-Google
+Disallow: /
+
+User-agent: APIs-Google
+Disallow: /
+
+User-agent: *
+Disallow: /
