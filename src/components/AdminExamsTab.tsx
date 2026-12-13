@@ -367,6 +367,22 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
     }
   };
 
+  const handleViewQuestions = async (exam: Exam) => {
+    if (exam.questions && exam.questions.length > 0) {
+      setExamToViewQuestions(exam);
+      return;
+    }
+    setLoadingActionExamId(exam.id);
+    try {
+      const fullExam = await getExamWithQuestions(exam.id, true, exam.updatedAt);
+      setExamToViewQuestions(fullExam || exam);
+    } catch {
+      setExamToViewQuestions(exam);
+    } finally {
+      setLoadingActionExamId(null);
+    }
+  };
+
   const handleSaveExamFromModal = async (examData: Omit<Exam, 'id' | 'createdAt' | 'updatedAt'>) => {
     try {
       if (editingExam) {
@@ -945,7 +961,7 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                     {/* 3. Tên Đề Thi */}
                     <td className="py-3.5 px-4">
                       <div className="font-bold text-slate-900 text-sm hover:text-blue-600 transition-colors cursor-pointer"
-                        onClick={() => setExamToViewQuestions(exam)}
+                        onClick={() => handleViewQuestions(exam)}
                       >
                         {exam.title}
                       </div>
@@ -1091,7 +1107,7 @@ export const AdminExamsTab: React.FC<AdminExamsTabProps> = ({
                         {/* Xem trước câu hỏi */}
                         <button
                           type="button"
-                          onClick={() => setExamToViewQuestions(exam)}
+                          onClick={() => handleViewQuestions(exam)}
                           className="p-1.5 rounded-lg hover:bg-blue-50 text-slate-600 hover:text-blue-600 transition-colors cursor-pointer"
                           title="Xem chi tiết ngân hàng câu hỏi & đáp án mẫu"
                         >

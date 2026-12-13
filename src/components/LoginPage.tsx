@@ -21,7 +21,7 @@ import { Language, TRANSLATIONS, UserAccount, Student } from '../types/index.ts'
 import { LanguageSelector } from './LanguageSelector.tsx';
 import { LoginModalForgot } from './LoginModalForgot.tsx';
 import { ThientchLogo } from './ThientchLogo.tsx';
-import { INITIAL_ADMIN_PASSWORD, claimUserSession } from '../services/dbService.ts';
+import { authenticateAndClaimSession } from '../services/dbService.ts';
 import itIllustration from '../assets/images/thientch_it_exam_illustration_1790165224287.jpg';
 
 interface LoginPageProps {
@@ -169,98 +169,30 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setIsSubmitting(true);
 
     try {
-      // Giả lập await API Đăng nhập xác thực với Turso / Users collection
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      const authResult = await authenticateAndClaimSession(
+        cleanUsername,
+        cleanPassword,
+        users,
+        students
+      );
 
-      // 1. Root Admin Priority Check (Guarantees system administrator access never gets locked out)
-      const isAdminUsername =
-        cleanUsername.toLowerCase() === 'admin' ||
-        cleanUsername.toLowerCase() === 'admin@exam.edu.vn';
-
-      if (
-        isAdminUsername &&
-        (cleanPassword === INITIAL_ADMIN_PASSWORD ||
-         cleanPassword === '8653564@Thien' ||
-         cleanPassword === 'admin')
-      ) {
-        const adminAccount = users.find((u) => u.role === 'admin') || {
-          id: 'admin_root',
-          fullName: 'Quản trị viên Hệ thống (Thiện L.N)',
-          username: 'admin',
-          password: INITIAL_ADMIN_PASSWORD,
-          email: 'admin@exam.edu.vn',
-          phone: '0908 653 564',
-          subjects: 'Quản trị Hệ thống Khảo thí',
-          role: 'admin' as const,
-          status: 'active' as const,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-
+      if (authResult.success && authResult.role && authResult.userData && authResult.sessionId) {
         if (rememberMe) {
           localStorage.setItem('thientch_remembered_username', cleanUsername);
         } else {
           localStorage.removeItem('thientch_remembered_username');
         }
-
-        const sessionId = await claimUserSession(adminAccount.id, 'admin');
-        onLoginSuccess('admin', adminAccount, rememberMe, sessionId);
+        onLoginSuccess(
+          authResult.role,
+          authResult.userData,
+          rememberMe,
+          authResult.sessionId
+        );
         return;
       }
 
-      // 2. Check in users collection (Admin or Teacher)
-      const matchedUser = users.find((u) => {
-        const usernameMatch =
-          u.username.toLowerCase() === cleanUsername.toLowerCase() ||
-          u.email.toLowerCase() === cleanUsername.toLowerCase();
-        if (!usernameMatch) return false;
-
-        // Admin fallback check
-        if (u.role === 'admin' && (cleanPassword === INITIAL_ADMIN_PASSWORD || cleanPassword === '8653564@Thien')) {
-          return true;
-        }
-        return u.password === cleanPassword;
-      });
-
-      if (matchedUser) {
-        if (matchedUser.status === 'suspended') {
-          setErrorMsg(t.errorAccountSuspended);
-          return;
-        }
-
-        if (rememberMe) {
-          localStorage.setItem('thientch_remembered_username', cleanUsername);
-        } else {
-          localStorage.removeItem('thientch_remembered_username');
-        }
-
-        const sessionId = await claimUserSession(matchedUser.id, matchedUser.role);
-        onLoginSuccess(matchedUser.role, matchedUser, rememberMe, sessionId);
-        return;
-      }
-
-      // 3. Check in students collection (by studentCode or username)
-      const matchedStudent = students.find((s) => {
-        const idMatch =
-          s.username.toLowerCase() === cleanUsername.toLowerCase() ||
-          s.studentCode.toLowerCase() === cleanUsername.toLowerCase();
-        return idMatch && s.password === cleanPassword;
-      });
-
-      if (matchedStudent) {
-        if (matchedStudent.status === 'suspended') {
-          setErrorMsg(t.errorAccountSuspended);
-          return;
-        }
-
-        if (rememberMe) {
-          localStorage.setItem('thientch_remembered_username', cleanUsername);
-        } else {
-          localStorage.removeItem('thientch_remembered_username');
-        }
-
-        const sessionId = await claimUserSession(matchedStudent.id, 'student');
-        onLoginSuccess('student', matchedStudent, rememberMe, sessionId);
+      if (authResult.errorCode === 'suspended') {
+        setErrorMsg(t.errorAccountSuspended);
         return;
       }
 

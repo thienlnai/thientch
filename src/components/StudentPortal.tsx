@@ -114,7 +114,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       return;
     }
 
-    getExamWithQuestions(takingExam.id, true)
+    getExamWithQuestions(takingExam.id, true, latestMeta.updatedAt)
       .then((freshExam) => {
         if (cancelled || !freshExam || !freshExam.questions?.length) return;
         setTakingExam(freshExam);
@@ -137,16 +137,18 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     takingExam?.requiredPassCount,
   ]);
 
-  // Kiểm tra phiên bản đề thi mỗi 4 giây & khi quay lại tab trong lúc học sinh đang mở bài thi
+  // Kiểm tra phiên bản đề thi mỗi 2 giây & khi quay lại tab/có mạng trong lúc học sinh đang mở bài thi
   useEffect(() => {
     const activeExamId = takingExam?.id;
     if (!activeExamId) return;
 
     let active = true;
+    let isSyncing = false;
     const currentUpdatedAt = takingExam?.updatedAt;
 
     const syncActiveExam = async () => {
-      if (!active || (typeof document !== 'undefined' && document.hidden)) return;
+      if (!active || isSyncing || (typeof document !== 'undefined' && document.hidden)) return;
+      isSyncing = true;
       try {
         const [freshExam] = await Promise.all([
           syncSingleExamVersion(activeExamId, currentUpdatedAt),
@@ -157,10 +159,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           setTakingExam(freshExam);
           showToast(`Đề thi "${freshExam.title}" vừa được giáo viên cập nhật!`);
         }
-      } catch {}
+      } catch {} finally {
+        isSyncing = false;
+      }
     };
 
-    const intervalId = window.setInterval(syncActiveExam, 4000);
+    const intervalId = window.setInterval(syncActiveExam, 2000);
     const handleVisibilityOrFocus = () => {
       if (typeof document === 'undefined' || !document.hidden) {
         syncActiveExam();
@@ -168,12 +172,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     };
 
     window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
       active = false;
       window.clearInterval(intervalId);
       window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [takingExam?.id, takingExam?.updatedAt]);
@@ -182,12 +188,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     onLogout();
   };
 
-  // Khởi động làm bài thi: tải toàn bộ câu hỏi qua getExamWithQuestions (Single Query JOIN + Cache, 0 Row Read nếu đã cache)
+  // Khởi động làm bài thi: tải toàn bộ câu hỏi qua getExamWithQuestions (IndexedDB + RAM Cache khớp đúng phiên bản updatedAt)
   const handleStartExam = async (ex: Exam) => {
     setExamSessionKey((prev) => prev + 1);
     if (ex.questions && ex.questions.length > 0) {
       try {
-        const cachedOrFresh = await getExamWithQuestions(ex.id, false);
+        const cachedOrFresh = await getExamWithQuestions(ex.id, false, ex.updatedAt);
         setTakingExam(cachedOrFresh && cachedOrFresh.questions?.length ? cachedOrFresh : ex);
       } catch {
         setTakingExam(ex);
@@ -197,7 +203,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
     setLoadingExamId(ex.id);
     try {
-      const fullExam = await getExamWithQuestions(ex.id, false);
+      const fullExam = await getExamWithQuestions(ex.id, false, ex.updatedAt);
       if (fullExam && fullExam.questions && fullExam.questions.length > 0) {
         setTakingExam(fullExam);
       } else {
@@ -587,9 +593,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                           <div>
                             <span>Số câu hỏi:</span>{' '}
                             <strong className="text-slate-800">
-                              {ex.isPracticeTest && ex.practiceRandomCount
-                                ? `${ex.practiceRandomCount} / ${ex.questions?.length}`
-                                : `${ex.questions?.length || 0}`} câu
+                              {(() => {
+                                const totalQ = ex.questions?.length || ex.totalQuestions || ex.questionIds?.length || 0;
+                                return ex.isPracticeTest && ex.practiceRandomCount
+                                  ? `${ex.practiceRandomCount} / ${totalQ}`
+                                  : `${totalQ}`;
+                              })()} câu
                             </strong>
                           </div>
                           <div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { 
   Exam, 
   ExamQuestion, 
@@ -52,6 +52,135 @@ import {
   LayoutGrid
 } from 'lucide-react';
 
+interface DraftQuestionOrderItem {
+  id: string;
+  optIds?: string[];
+  leftIds?: string[];
+  rightIds?: string[];
+  ordIds?: string[];
+  tfIds?: string[];
+  tfCols?: ['true' | 'false', 'true' | 'false'];
+}
+
+function reorderItemsByIds<T extends { id: string }>(
+  source: T[] | undefined,
+  savedIds: string[] | undefined
+): T[] | undefined {
+  if (!source) return undefined;
+  if (!savedIds || savedIds.length === 0) return source;
+  const byId = new Map(source.map((item) => [item.id, item]));
+  const ordered: T[] = [];
+  const seen = new Set<string>();
+  for (const id of savedIds) {
+    const found = byId.get(id);
+    if (found && !seen.has(id)) {
+      ordered.push(found);
+      seen.add(id);
+    }
+  }
+  for (const item of source) {
+    if (!seen.has(item.id)) {
+      ordered.push(item);
+    }
+  }
+  return ordered;
+}
+
+function serializeQuestionsOrder(qs: ExamQuestion[]): DraftQuestionOrderItem[] {
+  return qs.map((q) => {
+    const item: DraftQuestionOrderItem = { id: q.id };
+    if (q.options?.length) item.optIds = q.options.map((o) => o.id);
+    if (q.matchingPairs?.length) item.leftIds = q.matchingPairs.map((p) => p.id);
+    if (q.shuffledRightPairs?.length) item.rightIds = q.shuffledRightPairs.map((p) => p.id);
+    if (q.orderingItems?.length) item.ordIds = q.orderingItems.map((i) => i.id);
+    if (q.tfStatements?.length) item.tfIds = q.tfStatements.map((s) => s.id);
+    if (q.shuffledTfColumns?.length === 2) {
+      item.tfCols = [q.shuffledTfColumns[0], q.shuffledTfColumns[1]];
+    }
+    return item;
+  });
+}
+
+function restoreQuestionsFromOrder(
+  baseQuestions: ExamQuestion[],
+  orderList: DraftQuestionOrderItem[]
+): ExamQuestion[] | null {
+  if (!Array.isArray(baseQuestions) || baseQuestions.length === 0) return null;
+  if (!Array.isArray(orderList) || orderList.length === 0) return null;
+  const baseById = new Map(baseQuestions.map((q) => [q.id, q]));
+  const restored: ExamQuestion[] = [];
+  for (const desc of orderList) {
+    const baseQ = baseById.get(desc.id);
+    if (!baseQ) continue;
+    restored.push({
+      ...baseQ,
+      options: reorderItemsByIds(baseQ.options, desc.optIds),
+      matchingPairs: reorderItemsByIds(baseQ.matchingPairs, desc.leftIds),
+      shuffledRightPairs: reorderItemsByIds(baseQ.matchingPairs, desc.rightIds),
+      orderingItems: reorderItemsByIds(baseQ.orderingItems, desc.ordIds),
+      tfStatements: reorderItemsByIds(baseQ.tfStatements, desc.tfIds),
+      shuffledTfColumns: desc.tfCols || baseQ.shuffledTfColumns,
+    });
+  }
+  return restored.length > 0 ? restored : null;
+}
+
+interface ExamQuestionPaletteGridProps {
+  questions: ExamQuestion[];
+  answeredSet: Set<string>;
+  flaggedSet: Set<string>;
+  currentIndex: number;
+  onSelectQuestion: (idx: number) => void;
+  buttonSizeClass?: string;
+}
+
+const ExamQuestionPaletteGrid = React.memo<ExamQuestionPaletteGridProps>(
+  ({
+    questions,
+    answeredSet,
+    flaggedSet,
+    currentIndex,
+    onSelectQuestion,
+    buttonSizeClass = 'h-10 rounded-lg',
+  }) => {
+    return (
+      <>
+        {questions.map((q, qIdx) => {
+          const isAnswered = answeredSet.has(q.id);
+          const isCurrent = currentIndex === qIdx;
+          const isFlagged = flaggedSet.has(q.id);
+
+          return (
+            <button
+              key={q.id}
+              type="button"
+              onClick={() => onSelectQuestion(qIdx)}
+              className={`${buttonSizeClass} font-mono text-xs font-bold transition-all cursor-pointer flex items-center justify-center relative ${
+                isCurrent
+                  ? 'bg-[#2563EB] text-white font-black ring-2 ring-blue-500 ring-offset-1 shadow-xs'
+                  : isAnswered
+                  ? 'bg-emerald-50 text-emerald-800 border-2 border-emerald-400 hover:bg-emerald-100 font-bold'
+                  : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200'
+              }`}
+              title={`Câu ${qIdx + 1}${isAnswered ? ' (Đã làm)' : ' (Chưa làm)'}${
+                isFlagged ? ' - Đã đánh dấu xem lại' : ''
+              }`}
+            >
+              {qIdx + 1}
+              {isFlagged && (
+                <span
+                  className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-500 ring-1 ring-white"
+                  title="Đã đánh dấu"
+                />
+              )}
+            </button>
+          );
+        })}
+      </>
+    );
+  }
+);
+
 interface ExamTakingModalProps {
   exam: Exam;
   currentUser: Student | UserAccount;
@@ -80,8 +209,16 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   const [liveUpdateNotice, setLiveUpdateNotice] = useState<string | null>(null);
   const [timerSessionId, setTimerSessionId] = useState<number>(1);
 
-  // Khóa lưu tạm localStorage duy nhất cho mỗi học sinh và mỗi đề thi (Offline-First)
+  // Khóa lưu tạm localStorage nhẹ: tách riêng câu trả lời (~5KB) và thứ tự xáo trộn (~15KB) để không đóng băng khi 500 câu
   const draftStorageKey = `thientch_exam_draft_${exam.id}_${currentUser.id}`;
+  const draftOrderKey = `thientch_exam_draft_order_${exam.id}_${currentUser.id}`;
+
+  const saveDraftOrderToLocalStorage = (qs: ExamQuestion[]) => {
+    if (isTeacherTesting) return;
+    try {
+      localStorage.setItem(draftOrderKey, JSON.stringify(serializeQuestionsOrder(qs)));
+    } catch {}
+  };
 
   const loadSavedDraft = () => {
     try {
@@ -98,19 +235,32 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
 
   const initialDraft = isTeacherTesting ? null : loadSavedDraft();
 
-  // Snapshot câu hỏi: Giáo viên làm thử giữ nguyên thứ tự gốc; học sinh dùng bản nháp hoặc xáo trộn
+  // Snapshot câu hỏi: Giáo viên làm thử giữ nguyên thứ tự gốc; học sinh khôi phục theo draftOrderKey hoặc xáo trộn mới
   const [shuffledQuestions, setShuffledQuestions] = useState<ExamQuestion[]>(() => {
     if (isTeacherTesting) {
       return prepareTeacherTestQuestions(exam.questions);
     }
+    try {
+      const rawOrder = localStorage.getItem(draftOrderKey);
+      if (rawOrder) {
+        const parsedOrder = JSON.parse(rawOrder) as DraftQuestionOrderItem[];
+        const restored = restoreQuestionsFromOrder(exam.questions, parsedOrder);
+        if (restored && restored.length > 0) {
+          return restored;
+        }
+      }
+    } catch {}
     if (initialDraft?.shuffledQuestions && Array.isArray(initialDraft.shuffledQuestions) && initialDraft.shuffledQuestions.length > 0) {
+      saveDraftOrderToLocalStorage(initialDraft.shuffledQuestions);
       return initialDraft.shuffledQuestions;
     }
-    return shuffleExamQuestionsAndOptions(
+    const freshShuffled = shuffleExamQuestionsAndOptions(
       exam.questions,
       exam.isPracticeTest,
       exam.practiceRandomCount
     );
+    saveDraftOrderToLocalStorage(freshShuffled);
+    return freshShuffled;
   });
 
   const targetPassCount = Math.max(1, exam.requiredPassCount || 1);
@@ -207,6 +357,8 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
     if (!isTeacherTesting) {
       try {
         localStorage.removeItem(draftStorageKey);
+        localStorage.removeItem(draftOrderKey);
+        saveDraftOrderToLocalStorage(nextShuffled);
       } catch {}
     }
     enterFullscreen();
@@ -334,19 +486,15 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
     }
     return [];
   });
+  const flaggedQuestionsRef = useRef<string[]>(flaggedQuestions);
+  flaggedQuestionsRef.current = flaggedQuestions;
 
   const toggleFlagQuestion = (qId: string) => {
     setFlaggedQuestions((prev) => {
       const next = prev.includes(qId) ? prev.filter((id) => id !== qId) : [...prev, qId];
+      flaggedQuestionsRef.current = next;
       if (!isTeacherTesting) {
-        try {
-          const raw = localStorage.getItem(draftStorageKey);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            parsed.flaggedQuestions = next;
-            localStorage.setItem(draftStorageKey, JSON.stringify(parsed));
-          }
-        } catch {}
+        saveDraftToLocalStorage(answersRef.current, next);
       }
       return next;
     });
@@ -773,19 +921,20 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
     if (!initialExamProp || initialExamProp.id !== exam.id) return;
     if (isExitedRef.current || submissionResult) return;
 
+    const currentExam = examRef.current;
     const versionChanged =
-      initialExamProp.updatedAt !== exam.updatedAt ||
-      initialExamProp.title !== exam.title ||
-      initialExamProp.durationMinutes !== exam.durationMinutes ||
-      initialExamProp.passingScore !== exam.passingScore ||
-      initialExamProp.totalScore !== exam.totalScore ||
-      initialExamProp.allowReviewAnswers !== exam.allowReviewAnswers ||
-      initialExamProp.requiredPassCount !== exam.requiredPassCount ||
-      (initialExamProp.questions?.length || 0) !== (exam.questions?.length || 0);
+      initialExamProp.updatedAt !== currentExam.updatedAt ||
+      initialExamProp.title !== currentExam.title ||
+      initialExamProp.durationMinutes !== currentExam.durationMinutes ||
+      initialExamProp.passingScore !== currentExam.passingScore ||
+      initialExamProp.totalScore !== currentExam.totalScore ||
+      initialExamProp.allowReviewAnswers !== currentExam.allowReviewAnswers ||
+      initialExamProp.requiredPassCount !== currentExam.requiredPassCount ||
+      (initialExamProp.questions?.length || 0) !== (currentExam.questions?.length || 0);
 
     if (!versionChanged) return;
 
-    const oldDurationSec = (Number(exam.durationMinutes) || 45) * 60;
+    const oldDurationSec = (Number(currentExam.durationMinutes) || 45) * 60;
     const newDurationSec = (Number(initialExamProp.durationMinutes) || 45) * 60;
     const deltaDurationSec = newDurationSec - oldDurationSec;
 
@@ -795,158 +944,159 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
         : null;
 
     if (incomingQuestions) {
+      const prevShuffled = shuffledQuestionsRef.current;
       const incomingById = new Map<string, ExamQuestion>(
         incomingQuestions.map((q) => [q.id, q])
       );
 
-      setShuffledQuestions((prevShuffled) => {
-        const mergedExisting: ExamQuestion[] = [];
-        const seenIds = new Set<string>();
+      const mergedExisting: ExamQuestion[] = [];
+      const seenIds = new Set<string>();
 
-        for (const oldQ of prevShuffled) {
-          const updatedQ = incomingById.get(oldQ.id);
-          if (!updatedQ) continue; // Câu hỏi đã bị giáo viên xóa
-          seenIds.add(oldQ.id);
+      for (const oldQ of prevShuffled) {
+        const updatedQ = incomingById.get(oldQ.id);
+        if (!updatedQ) continue; // Câu hỏi đã bị giáo viên xóa
+        seenIds.add(oldQ.id);
 
-          if (oldQ.type === updatedQ.type) {
-            let nextOptions = updatedQ.options;
-            if (oldQ.options && updatedQ.options) {
-              const updatedOptMap = new Map(updatedQ.options.map((o) => [o.id, o]));
-              const preservedOpts = oldQ.options
-                .map((o) => updatedOptMap.get(o.id))
-                .filter(Boolean) as NonNullable<ExamQuestion['options']>;
-              const preservedIds = new Set(preservedOpts.map((o) => o.id));
-              const addedOpts = updatedQ.options.filter((o) => !preservedIds.has(o.id));
-              nextOptions = [...preservedOpts, ...addedOpts];
-            }
-
-            let nextMatchingPairs = updatedQ.matchingPairs;
-            let nextShuffledRightPairs = updatedQ.shuffledRightPairs;
-            if (updatedQ.type === 'matching' && updatedQ.matchingPairs) {
-              const updatedPairMap = new Map(updatedQ.matchingPairs.map((p) => [p.id, p]));
-              if (oldQ.matchingPairs) {
-                const preservedLeft = oldQ.matchingPairs
-                  .map((p) => updatedPairMap.get(p.id))
-                  .filter(Boolean) as NonNullable<ExamQuestion['matchingPairs']>;
-                const preservedLeftIds = new Set(preservedLeft.map((p) => p.id));
-                const addedPairs = updatedQ.matchingPairs.filter((p) => !preservedLeftIds.has(p.id));
-                nextMatchingPairs = [...preservedLeft, ...addedPairs];
-              }
-              if (oldQ.shuffledRightPairs && oldQ.shuffledRightPairs.length > 0 && !isTeacherTesting) {
-                const preservedRight = oldQ.shuffledRightPairs
-                  .map((p) => updatedPairMap.get(p.id))
-                  .filter(Boolean) as NonNullable<ExamQuestion['matchingPairs']>;
-                const preservedRightIds = new Set(preservedRight.map((p) => p.id));
-                const addedRight = updatedQ.matchingPairs.filter((p) => !preservedRightIds.has(p.id));
-                nextShuffledRightPairs = [...preservedRight, ...addedRight];
-              } else if (isTeacherTesting) {
-                nextShuffledRightPairs = nextMatchingPairs;
-              } else {
-                const tempShuffled = shuffleExamQuestionsAndOptions(
-                  [{ ...updatedQ, matchingPairs: nextMatchingPairs }],
-                  false,
-                  0
-                );
-                nextShuffledRightPairs = tempShuffled[0]?.shuffledRightPairs || nextMatchingPairs;
-              }
-            }
-
-            let nextOrderingItems = updatedQ.orderingItems;
-            if (updatedQ.type === 'ordering' && oldQ.orderingItems && updatedQ.orderingItems) {
-              const updatedOrdMap = new Map(updatedQ.orderingItems.map((it) => [it.id, it]));
-              const preservedOrd = oldQ.orderingItems
-                .map((it) => updatedOrdMap.get(it.id))
-                .filter(Boolean) as NonNullable<ExamQuestion['orderingItems']>;
-              const preservedOrdIds = new Set(preservedOrd.map((it) => it.id));
-              const addedOrd = updatedQ.orderingItems.filter((it) => !preservedOrdIds.has(it.id));
-              nextOrderingItems = [...preservedOrd, ...addedOrd];
-            }
-
-            let nextTfStatements = updatedQ.tfStatements;
-            if (updatedQ.type === 'true_false' && oldQ.tfStatements && updatedQ.tfStatements) {
-              const updatedTfMap = new Map(updatedQ.tfStatements.map((s) => [s.id, s]));
-              const preservedTf = oldQ.tfStatements
-                .map((s) => updatedTfMap.get(s.id))
-                .filter(Boolean) as NonNullable<ExamQuestion['tfStatements']>;
-              const preservedTfIds = new Set(preservedTf.map((s) => s.id));
-              const addedTf = updatedQ.tfStatements.filter((s) => !preservedTfIds.has(s.id));
-              nextTfStatements = [...preservedTf, ...addedTf];
-            }
-
-            mergedExisting.push({
-              ...updatedQ,
-              options: nextOptions,
-              matchingPairs: nextMatchingPairs,
-              shuffledRightPairs: nextShuffledRightPairs,
-              orderingItems: nextOrderingItems,
-              tfStatements: nextTfStatements,
-              shuffledTfColumns:
-                updatedQ.type === 'true_false'
-                  ? isTeacherTesting
-                    ? ['true', 'false']
-                    : oldQ.shuffledTfColumns || updatedQ.shuffledTfColumns
-                  : updatedQ.shuffledTfColumns,
-            });
-          } else {
-            mergedExisting.push(updatedQ);
+        if (oldQ.type === updatedQ.type) {
+          let nextOptions = updatedQ.options;
+          if (oldQ.options && updatedQ.options) {
+            const updatedOptMap = new Map(updatedQ.options.map((o) => [o.id, o]));
+            const preservedOpts = oldQ.options
+              .map((o) => updatedOptMap.get(o.id))
+              .filter(Boolean) as NonNullable<ExamQuestion['options']>;
+            const preservedIds = new Set(preservedOpts.map((o) => o.id));
+            const addedOpts = updatedQ.options.filter((o) => !preservedIds.has(o.id));
+            nextOptions = [...preservedOpts, ...addedOpts];
           }
-        }
 
-        const brandNewRaw = incomingQuestions.filter((q) => !seenIds.has(q.id));
-        const brandNewShuffled =
-          brandNewRaw.length > 0
-            ? isTeacherTesting
-              ? prepareTeacherTestQuestions(brandNewRaw)
-              : shuffleExamQuestionsAndOptions(brandNewRaw, false, 0)
-            : [];
-
-        const targetCount =
-          !isTeacherTesting && initialExamProp.isPracticeTest && initialExamProp.practiceRandomCount
-            ? Math.min(initialExamProp.practiceRandomCount, incomingQuestions.length)
-            : incomingQuestions.length;
-
-        const appendedNew =
-          !isTeacherTesting && initialExamProp.isPracticeTest
-            ? brandNewShuffled.slice(0, Math.max(0, targetCount - mergedExisting.length))
-            : brandNewShuffled;
-
-        const finalQuestions = [...mergedExisting, ...appendedNew];
-        shuffledQuestionsRef.current = finalQuestions;
-
-        setAnswers((prevAns) => {
-          const finalMap = new Map(finalQuestions.map((q) => [q.id, q]));
-          const cleaned: Record<string, any> = {};
-          Object.keys(prevAns).forEach((qId) => {
-            const targetQ = finalMap.get(qId);
-            if (!targetQ) return;
-            const prevQ = prevShuffled.find((pq) => pq.id === qId);
-            if (prevQ && prevQ.type !== targetQ.type) return;
-            cleaned[qId] = prevAns[qId];
-          });
-          answersRef.current = cleaned;
-          if (!isTeacherTesting) {
-            try {
-              localStorage.setItem(
-                draftStorageKey,
-                JSON.stringify({
-                  examId: initialExamProp.id,
-                  studentId: currentUser.id,
-                  answers: cleaned,
-                  shuffledQuestions: finalQuestions,
-                  timeRemaining: timeRemainingRef.current,
-                  currentIndex: Math.min(currentIndexRef.current, Math.max(0, finalQuestions.length - 1)),
-                  flaggedQuestions,
-                  updatedAt: Date.now(),
-                })
+          let nextMatchingPairs = updatedQ.matchingPairs;
+          let nextShuffledRightPairs = updatedQ.shuffledRightPairs;
+          if (updatedQ.type === 'matching' && updatedQ.matchingPairs) {
+            const updatedPairMap = new Map(updatedQ.matchingPairs.map((p) => [p.id, p]));
+            if (oldQ.matchingPairs) {
+              const preservedLeft = oldQ.matchingPairs
+                .map((p) => updatedPairMap.get(p.id))
+                .filter(Boolean) as NonNullable<ExamQuestion['matchingPairs']>;
+              const preservedLeftIds = new Set(preservedLeft.map((p) => p.id));
+              const addedPairs = updatedQ.matchingPairs.filter((p) => !preservedLeftIds.has(p.id));
+              nextMatchingPairs = [...preservedLeft, ...addedPairs];
+            }
+            if (oldQ.shuffledRightPairs && oldQ.shuffledRightPairs.length > 0 && !isTeacherTesting) {
+              const preservedRight = oldQ.shuffledRightPairs
+                .map((p) => updatedPairMap.get(p.id))
+                .filter(Boolean) as NonNullable<ExamQuestion['matchingPairs']>;
+              const preservedRightIds = new Set(preservedRight.map((p) => p.id));
+              const addedRight = updatedQ.matchingPairs.filter((p) => !preservedRightIds.has(p.id));
+              nextShuffledRightPairs = [...preservedRight, ...addedRight];
+            } else if (isTeacherTesting) {
+              nextShuffledRightPairs = nextMatchingPairs;
+            } else {
+              const tempShuffled = shuffleExamQuestionsAndOptions(
+                [{ ...updatedQ, matchingPairs: nextMatchingPairs }],
+                false,
+                0
               );
-            } catch {}
+              nextShuffledRightPairs = tempShuffled[0]?.shuffledRightPairs || nextMatchingPairs;
+            }
           }
-          return cleaned;
-        });
 
-        setCurrentIndex((prevIdx) => Math.min(prevIdx, Math.max(0, finalQuestions.length - 1)));
-        return finalQuestions;
+          let nextOrderingItems = updatedQ.orderingItems;
+          if (updatedQ.type === 'ordering' && oldQ.orderingItems && updatedQ.orderingItems) {
+            const updatedOrdMap = new Map(updatedQ.orderingItems.map((it) => [it.id, it]));
+            const preservedOrd = oldQ.orderingItems
+              .map((it) => updatedOrdMap.get(it.id))
+              .filter(Boolean) as NonNullable<ExamQuestion['orderingItems']>;
+            const preservedOrdIds = new Set(preservedOrd.map((it) => it.id));
+            const addedOrd = updatedQ.orderingItems.filter((it) => !preservedOrdIds.has(it.id));
+            nextOrderingItems = [...preservedOrd, ...addedOrd];
+          }
+
+          let nextTfStatements = updatedQ.tfStatements;
+          if (updatedQ.type === 'true_false' && oldQ.tfStatements && updatedQ.tfStatements) {
+            const updatedTfMap = new Map(updatedQ.tfStatements.map((s) => [s.id, s]));
+            const preservedTf = oldQ.tfStatements
+              .map((s) => updatedTfMap.get(s.id))
+              .filter(Boolean) as NonNullable<ExamQuestion['tfStatements']>;
+            const preservedTfIds = new Set(preservedTf.map((s) => s.id));
+            const addedTf = updatedQ.tfStatements.filter((s) => !preservedTfIds.has(s.id));
+            nextTfStatements = [...preservedTf, ...addedTf];
+          }
+
+          mergedExisting.push({
+            ...updatedQ,
+            options: nextOptions,
+            matchingPairs: nextMatchingPairs,
+            shuffledRightPairs: nextShuffledRightPairs,
+            orderingItems: nextOrderingItems,
+            tfStatements: nextTfStatements,
+            shuffledTfColumns:
+              updatedQ.type === 'true_false'
+                ? isTeacherTesting
+                  ? ['true', 'false']
+                  : oldQ.shuffledTfColumns || updatedQ.shuffledTfColumns
+                : updatedQ.shuffledTfColumns,
+          });
+        } else {
+          mergedExisting.push(updatedQ);
+        }
+      }
+
+      const brandNewRaw = incomingQuestions.filter((q) => !seenIds.has(q.id));
+      const brandNewShuffled =
+        brandNewRaw.length > 0
+          ? isTeacherTesting
+            ? prepareTeacherTestQuestions(brandNewRaw)
+            : shuffleExamQuestionsAndOptions(brandNewRaw, false, 0)
+          : [];
+
+      const targetCount =
+        !isTeacherTesting && initialExamProp.isPracticeTest && initialExamProp.practiceRandomCount
+          ? Math.min(initialExamProp.practiceRandomCount, incomingQuestions.length)
+          : incomingQuestions.length;
+
+      const appendedNew =
+        !isTeacherTesting && initialExamProp.isPracticeTest
+          ? brandNewShuffled.slice(0, Math.max(0, targetCount - mergedExisting.length))
+          : brandNewShuffled;
+
+      const finalQuestions = [...mergedExisting, ...appendedNew];
+      shuffledQuestionsRef.current = finalQuestions;
+      setShuffledQuestions(finalQuestions);
+      saveDraftOrderToLocalStorage(finalQuestions);
+
+      const finalMap = new Map(finalQuestions.map((q) => [q.id, q]));
+      const prevAns = answersRef.current;
+      const cleanedAnswers: Record<string, any> = {};
+      Object.keys(prevAns).forEach((qId) => {
+        const targetQ = finalMap.get(qId);
+        if (!targetQ) return;
+        const prevQ = prevShuffled.find((pq) => pq.id === qId);
+        if (prevQ && prevQ.type !== targetQ.type) return;
+        cleanedAnswers[qId] = prevAns[qId];
       });
+      answersRef.current = cleanedAnswers;
+      setAnswers(cleanedAnswers);
+
+      const clampedIndex = Math.min(currentIndexRef.current, Math.max(0, finalQuestions.length - 1));
+      currentIndexRef.current = clampedIndex;
+      setCurrentIndex(clampedIndex);
+
+      if (!isTeacherTesting) {
+        try {
+          localStorage.setItem(
+            draftStorageKey,
+            JSON.stringify({
+              examId: initialExamProp.id,
+              studentId: currentUser.id,
+              answers: cleanedAnswers,
+              timeRemaining: timeRemainingRef.current,
+              currentIndex: clampedIndex,
+              flaggedQuestions: flaggedQuestionsRef.current,
+              updatedAt: Date.now(),
+            })
+          );
+        } catch {}
+      }
     }
 
     if (deltaDurationSec !== 0) {
@@ -967,8 +1117,11 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   }, [initialExamProp]);
 
   // ================= 3. LƯU CÂU TRẢ LỜI CHO TỪNG DẠNG CÂU HỎI (OFFLINE-FIRST) =================
-  // Không gọi API server mỗi khi học sinh click. Lưu ngay lập tức vào state & localStorage để bảo vệ bài thi.
-  const saveDraftToLocalStorage = (updatedAnswers: Record<string, any>) => {
+  // Chỉ lưu JSON câu trả lời nhẹ (~5KB) vào localStorage, không serialize lại 500 câu hỏi mỗi lần click!
+  const saveDraftToLocalStorage = (
+    updatedAnswers: Record<string, any>,
+    updatedFlags: string[] = flaggedQuestionsRef.current
+  ) => {
     if (isTeacherTesting) return;
     try {
       localStorage.setItem(
@@ -977,10 +1130,9 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
           examId: examRef.current.id,
           studentId: currentUser.id,
           answers: updatedAnswers,
-          shuffledQuestions: shuffledQuestionsRef.current,
           timeRemaining: timeRemainingRef.current,
           currentIndex: currentIndexRef.current,
-          flaggedQuestions,
+          flaggedQuestions: updatedFlags,
           updatedAt: Date.now(),
         })
       );
@@ -991,15 +1143,13 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   };
 
   const updateAnswer = (questionId: string, val: any) => {
-    setAnswers((prev) => {
-      const next = {
-        ...prev,
-        [questionId]: val,
-      };
-      // Lưu tức thì vào localStorage không có độ trễ
-      saveDraftToLocalStorage(next);
-      return next;
-    });
+    const next = {
+      ...answersRef.current,
+      [questionId]: val,
+    };
+    answersRef.current = next;
+    setAnswers(next);
+    saveDraftToLocalStorage(next);
   };
 
   // Theo dõi hash câu trả lời đã đồng bộ gần nhất để chống spam request ngầm (Dirty Check)
@@ -1135,19 +1285,47 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
   };
 
   // ================= 4. NỘP BÀI THI & TÍNH ĐIỂM =================
-  // Đếm số câu đã trả lời và danh sách các câu hỏi chưa làm
-  const unansweredList = shuffledQuestions
-    .map((q, idx) => ({ q, num: idx + 1 }))
-    .filter(({ q }) => {
+  // Memoized để không tính lại 500 câu mỗi giây khi đồng hồ đếm ngược
+  const answeredSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const q of shuffledQuestions) {
       const ans = answers[q.id];
-      if (ans === undefined || ans === null) return true;
-      if (Array.isArray(ans)) return ans.length === 0;
-      if (typeof ans === 'object') return Object.keys(ans).length === 0;
-      return false;
-    });
+      if (ans === undefined || ans === null) continue;
+      if (Array.isArray(ans)) {
+        if (ans.length > 0) set.add(q.id);
+      } else if (typeof ans === 'object') {
+        if (Object.keys(ans).length > 0) set.add(q.id);
+      } else {
+        set.add(q.id);
+      }
+    }
+    return set;
+  }, [shuffledQuestions, answers]);
+
+  const flaggedSet = useMemo(() => new Set(flaggedQuestions), [flaggedQuestions]);
+
+  const unansweredList = useMemo(() => {
+    const list: Array<{ q: ExamQuestion; num: number }> = [];
+    for (let i = 0; i < shuffledQuestions.length; i++) {
+      const q = shuffledQuestions[i];
+      if (!answeredSet.has(q.id)) {
+        list.push({ q, num: i + 1 });
+      }
+    }
+    return list;
+  }, [shuffledQuestions, answeredSet]);
 
   const isAllAnswered = unansweredList.length === 0;
   const answeredCount = totalQuestions - unansweredList.length;
+
+  const handleSelectDesktopQuestion = useCallback((idx: number) => {
+    setCurrentIndex(idx);
+  }, []);
+
+  const handleSelectMobileQuestion = useCallback((idx: number) => {
+    setCurrentIndex(idx);
+    setShowMobilePalette(false);
+  }, []);
 
   // Xử lý khi nhấn nút Nộp Bài: Chặn nếu chưa làm hết tất cả các câu hỏi
   const handleAttemptSubmit = () => {
@@ -1262,6 +1440,7 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
       // Xóa bản nháp trong localStorage sau khi bài đã được nộp thành công
       try {
         localStorage.removeItem(draftStorageKey);
+        localStorage.removeItem(draftOrderKey);
       } catch {}
 
       setSubmissionResult(submission);
@@ -3043,47 +3222,16 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
               </div>
             </div>
 
-            {/* Lưới câu hỏi cuộn độc lập, phẳng phiu, ẩn hoàn toàn thanh cuộn UI */}
+            {/* Lưới câu hỏi cuộn độc lập, phẳng phiu, memoized chống re-render mỗi giây */}
             <div className="flex-1 min-h-0 overflow-y-auto p-4 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden grid grid-cols-5 gap-2 content-start">
-              {shuffledQuestions.map((q, qIdx) => {
-                const ans = answers[q.id];
-                const isAnswered =
-                  ans !== undefined &&
-                  ans !== null &&
-                  (Array.isArray(ans)
-                    ? ans.length > 0
-                    : typeof ans === 'object'
-                    ? Object.keys(ans).length > 0
-                    : true);
-                const isCurrent = currentIndex === qIdx;
-                const isFlagged = flaggedQuestions.includes(q.id);
-
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => setCurrentIndex(qIdx)}
-                    className={`h-10 rounded-lg font-mono text-xs font-bold transition-all cursor-pointer flex items-center justify-center relative ${
-                      isCurrent
-                        ? 'bg-[#2563EB] text-white font-black ring-2 ring-blue-500 ring-offset-1 shadow-xs'
-                        : isAnswered
-                        ? 'bg-emerald-50 text-emerald-800 border-2 border-emerald-400 hover:bg-emerald-100 font-bold'
-                        : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200'
-                    }`}
-                    title={`Câu ${qIdx + 1}${isAnswered ? ' (Đã làm)' : ' (Chưa làm)'}${
-                      isFlagged ? ' - Đã đánh dấu xem lại' : ''
-                    }`}
-                  >
-                    {qIdx + 1}
-                    {isFlagged && (
-                      <span
-                        className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-500 ring-1 ring-white"
-                        title="Đã đánh dấu"
-                      />
-                    )}
-                  </button>
-                );
-              })}
+              <ExamQuestionPaletteGrid
+                questions={shuffledQuestions}
+                answeredSet={answeredSet}
+                flaggedSet={flaggedSet}
+                currentIndex={currentIndex}
+                onSelectQuestion={handleSelectDesktopQuestion}
+                buttonSizeClass="h-10 rounded-lg"
+              />
             </div>
 
             {/* Khu vực 3: Chú giải trạng thái (Legend) */}
@@ -3191,44 +3339,16 @@ export const ExamTakingModal: React.FC<ExamTakingModalProps> = ({
               </div>
             </div>
 
-            {/* Question matrix (Scrollable) */}
+            {/* Question matrix (Scrollable, memoized) */}
             <div className="flex-1 overflow-y-auto p-4 grid grid-cols-5 gap-2 content-start max-h-[45vh]">
-              {shuffledQuestions.map((q, qIdx) => {
-                const ans = answers[q.id];
-                const isAnswered =
-                  ans !== undefined &&
-                  ans !== null &&
-                  (Array.isArray(ans)
-                    ? ans.length > 0
-                    : typeof ans === 'object'
-                    ? Object.keys(ans).length > 0
-                    : true);
-                const isCurrent = currentIndex === qIdx;
-                const isFlagged = flaggedQuestions.includes(q.id);
-
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => {
-                      setCurrentIndex(qIdx);
-                      setShowMobilePalette(false);
-                    }}
-                    className={`h-11 rounded-xl font-mono text-xs font-bold transition-all cursor-pointer flex items-center justify-center relative ${
-                      isCurrent
-                        ? 'bg-[#2563EB] text-white font-black ring-2 ring-blue-500 ring-offset-1 shadow-xs'
-                        : isAnswered
-                        ? 'bg-emerald-50 text-emerald-800 border-2 border-emerald-400 font-bold'
-                        : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border border-slate-200'
-                    }`}
-                  >
-                    {qIdx + 1}
-                    {isFlagged && (
-                      <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-500 ring-1 ring-white" />
-                    )}
-                  </button>
-                );
-              })}
+              <ExamQuestionPaletteGrid
+                questions={shuffledQuestions}
+                answeredSet={answeredSet}
+                flaggedSet={flaggedSet}
+                currentIndex={currentIndex}
+                onSelectQuestion={handleSelectMobileQuestion}
+                buttonSizeClass="h-11 rounded-xl"
+              />
             </div>
 
             {/* Legend */}

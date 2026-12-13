@@ -24,6 +24,81 @@ import {
   RotateCcw
 } from 'lucide-react';
 
+interface ReviewNavListProps {
+  questions: ExamQuestion[];
+  questionResults: ExamSubmission['questionResults'];
+  selectedIndex: number;
+  onSelect: (idx: number) => void;
+}
+
+const ReviewQuestionStrip = React.memo<ReviewNavListProps>(
+  ({ questions, questionResults, selectedIndex, onSelect }) => (
+    <>
+      {questions.map((q, idx) => {
+        const res = questionResults[q.id];
+        const isSelected = selectedIndex === idx;
+        const isCorrect = res?.isCorrect;
+        return (
+          <button
+            key={q.id}
+            type="button"
+            onClick={() => onSelect(idx)}
+            className={`min-w-8 h-8 px-2 rounded-lg font-mono text-xs font-bold shrink-0 flex items-center justify-center gap-0.5 border transition-all cursor-pointer active:scale-90 ${
+              isSelected
+                ? 'ring-2 ring-indigo-500 scale-105 font-black bg-white shadow-md z-10'
+                : 'opacity-90'
+            } ${
+              isCorrect
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                : 'bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100'
+            }`}
+          >
+            <span>{idx + 1}</span>
+            <span className="text-[10px] font-black">{isCorrect ? '✓' : '✕'}</span>
+          </button>
+        );
+      })}
+    </>
+  )
+);
+
+const ReviewQuestionGrid = React.memo<ReviewNavListProps>(
+  ({ questions, questionResults, selectedIndex, onSelect }) => (
+    <>
+      {questions.map((q, idx) => {
+        const res = questionResults[q.id];
+        const isSelected = selectedIndex === idx;
+        const isCorrect = res?.isCorrect;
+
+        return (
+          <button
+            key={q.id}
+            type="button"
+            onClick={() => onSelect(idx)}
+            className={`h-10 rounded-xl font-mono text-xs font-bold transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 border ${
+              isSelected
+                ? 'ring-3 ring-indigo-500 ring-offset-2 scale-105 shadow-md shadow-indigo-500/25 bg-white z-10 font-black'
+                : 'shadow-xs hover:shadow-md hover:scale-102'
+            } ${
+              isCorrect
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                : 'bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100'
+            }`}
+            title={`Câu ${idx + 1}: ${isCorrect ? 'Làm đúng' : 'Chưa đúng'}`}
+          >
+            <span>{idx + 1}</span>
+            {isCorrect ? (
+              <span className="text-[11px] text-emerald-600 font-black">✓</span>
+            ) : (
+              <span className="text-[11px] text-rose-600 font-black">✕</span>
+            )}
+          </button>
+        );
+      })}
+    </>
+  )
+);
+
 interface ExamReviewModalProps {
   submission: ExamSubmission;
   onClose: () => void;
@@ -164,11 +239,19 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
   const currentQ = questions[selectedQuestionIndex];
   const qResult = currentQ ? submission.questionResults[currentQ.id] : null;
 
-  // Tính số lượng câu làm đúng
+  // Tính số lượng câu làm đúng (memoized)
   const totalQuestions = questions.length;
-  const correctCount = questions.filter(
-    (q) => submission.questionResults && submission.questionResults[q.id]?.isCorrect
-  ).length;
+  const correctCount = useMemo(
+    () =>
+      questions.filter(
+        (q) => submission.questionResults && submission.questionResults[q.id]?.isCorrect
+      ).length,
+    [questions, submission.questionResults]
+  );
+
+  const handleSelectReviewQuestion = useCallback((idx: number) => {
+    setSelectedQuestionIndex(idx);
+  }, []);
 
   const currentExam = loadedExam || exam || (exams ? exams.find((e) => e.id === submission.examId) : undefined);
   const targetReqPass = Math.max(1, currentExam?.requiredPassCount || requiredPassCount || 1);
@@ -836,30 +919,12 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
             ref={questionStripRef}
             className="flex items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
           >
-            {questions.map((q, idx) => {
-              const res = submission.questionResults[q.id];
-              const isSelected = selectedQuestionIndex === idx;
-              const isCorrect = res?.isCorrect;
-              return (
-                <button
-                  key={q.id}
-                  type="button"
-                  onClick={() => setSelectedQuestionIndex(idx)}
-                  className={`min-w-8 h-8 px-2 rounded-lg font-mono text-xs font-bold shrink-0 flex items-center justify-center gap-0.5 border transition-all cursor-pointer active:scale-90 ${
-                    isSelected
-                      ? 'ring-2 ring-indigo-500 scale-105 font-black bg-white shadow-md z-10'
-                      : 'opacity-90'
-                  } ${
-                    isCorrect
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                      : 'bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100'
-                  }`}
-                >
-                  <span>{idx + 1}</span>
-                  <span className="text-[10px] font-black">{isCorrect ? '✓' : '✕'}</span>
-                </button>
-              );
-            })}
+            <ReviewQuestionStrip
+              questions={questions}
+              questionResults={submission.questionResults}
+              selectedIndex={selectedQuestionIndex}
+              onSelect={handleSelectReviewQuestion}
+            />
           </div>
         </div>
 
@@ -891,36 +956,12 @@ export const ExamReviewModal: React.FC<ExamReviewModalProps> = ({
 
               {/* Nút số câu hỏi [ 1 ✓ ] thiết kế dạng Card nhỏ bo góc */}
               <div className="grid grid-cols-4 gap-2">
-                {questions.map((q, idx) => {
-                  const res = submission.questionResults[q.id];
-                  const isSelected = selectedQuestionIndex === idx;
-                  const isCorrect = res?.isCorrect;
-
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => setSelectedQuestionIndex(idx)}
-                      className={`h-10 rounded-xl font-mono text-xs font-bold transition-all duration-200 flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 border ${
-                        isSelected
-                          ? 'ring-3 ring-indigo-500 ring-offset-2 scale-105 shadow-md shadow-indigo-500/25 bg-white z-10 font-black'
-                          : 'shadow-xs hover:shadow-md hover:scale-102'
-                      } ${
-                        isCorrect
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                          : 'bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100'
-                      }`}
-                      title={`Câu ${idx + 1}: ${isCorrect ? 'Làm đúng' : 'Chưa đúng'}`}
-                    >
-                      <span>{idx + 1}</span>
-                      {isCorrect ? (
-                        <span className="text-[11px] text-emerald-600 font-black">✓</span>
-                      ) : (
-                        <span className="text-[11px] text-rose-600 font-black">✕</span>
-                      )}
-                    </button>
-                  );
-                })}
+                <ReviewQuestionGrid
+                  questions={questions}
+                  questionResults={submission.questionResults}
+                  selectedIndex={selectedQuestionIndex}
+                  onSelect={handleSelectReviewQuestion}
+                />
               </div>
             </div>
 

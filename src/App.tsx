@@ -3,15 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect } from 'react';
-import { 
-  School, 
-  SchoolClass, 
-  Student, 
-  UserAccount, 
+import { useState, useEffect, Suspense, lazy } from 'react';
+import {
+  School,
+  SchoolClass,
+  Student,
+  UserAccount,
   Language,
   Exam,
-  ExamSubmission
+  ExamSubmission,
 } from './types/index.ts';
 import {
   subscribeSchools,
@@ -21,20 +21,38 @@ import {
   subscribeExams,
   subscribeSubmissions,
   getStudentSubmissions,
+  fetchStudentContext,
+  subscribeTeachersLite,
   releaseUserSession,
   subscribeSessionKick,
 } from './services/dbService.ts';
 import { testConnection } from './turso.ts';
 import { LoginPage } from './components/LoginPage.tsx';
-import { AdminPortal } from './components/AdminPortal.tsx';
-import { TeacherPortal } from './components/TeacherPortal.tsx';
-import { StudentPortal } from './components/StudentPortal.tsx';
 import { TopEdgeSecurityGuard } from './components/TopEdgeSecurityGuard.tsx';
+
+const AdminPortal = lazy(() =>
+  import('./components/AdminPortal.tsx').then((m) => ({ default: m.AdminPortal }))
+);
+const TeacherPortal = lazy(() =>
+  import('./components/TeacherPortal.tsx').then((m) => ({ default: m.TeacherPortal }))
+);
+const StudentPortal = lazy(() =>
+  import('./components/StudentPortal.tsx').then((m) => ({ default: m.StudentPortal }))
+);
+
+const PortalLoadingFallback = ({ lang }: { lang: Language }) => (
+  <div className="min-h-screen w-full bg-slate-950 flex flex-col items-center justify-center gap-3 text-slate-200 font-sans">
+    <div className="w-10 h-10 border-4 border-indigo-500/30 border-t-emerald-400 rounded-full animate-spin" />
+    <p className="text-sm font-semibold tracking-wide text-slate-300">
+      {lang === 'vi' ? 'Đang tải không gian làm việc...' : 'Loading workspace...'}
+    </p>
+  </div>
+);
 
 export default function App() {
   const [lang, setLang] = useState<Language>('vi');
 
-  // Turso SQLite Cloud Real-time Collections
+  // Turso SQLite Cloud Real-time Collections (loaded only after authentication)
   const [schools, setSchools] = useState<School[]>([]);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
@@ -51,45 +69,61 @@ export default function App() {
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [forcedLogoutNotice, setForcedLogoutNotice] = useState<string | null>(null);
 
-  // 1. Initialize core metadata subscriptions (schools, classes, students, users, exams)
+  // Role-scoped data subscriptions: Màn hình đăng nhập không tải trước dữ liệu CSDL nặng
   useEffect(() => {
-    testConnection()
-      .then((connected) => {
-        setIsLiveSync(connected);
-      })
-      .catch(() => setIsLiveSync(false));
+    if (!currentUserRole || !currentUserData?.id) {
+      setSubmissions([]);
+      return;
+    }
 
-    const unsubSchools = subscribeSchools((data) => setSchools(data));
-    const unsubClasses = subscribeClasses((data) => setClasses(data));
-    const unsubStudents = subscribeStudents((data) => setStudents(data));
-    const unsubUsers = subscribeUsers((data) => setUsers(data));
-    const unsubExams = subscribeExams((data) => setExams(data));
-
-    return () => {
-      if (unsubSchools) unsubSchools();
-      if (unsubClasses) unsubClasses();
-      if (unsubStudents) unsubStudents();
-      if (unsubUsers) unsubUsers();
-      if (unsubExams) unsubExams();
-    };
-  }, []);
-
-  // 2. Chống bùng nổ Row Read Turso: Chỉ đăng ký bài nộp toàn trường khi là Giáo viên / Admin
-  // Học sinh tuyệt đối không tải toàn bộ bài thi của cả trường
-  useEffect(() => {
     if (currentUserRole === 'admin' || currentUserRole === 'teacher') {
+      testConnection()
+        .then((connected) => setIsLiveSync(connected))
+        .catch(() => setIsLiveSync(false));
+
+      const unsubSchools = subscribeSchools((data) => setSchools(data));
+      const unsubClasses = subscribeClasses((data) => setClasses(data));
+      const unsubStudents = subscribeStudents((data) => setStudents(data));
+      const unsubUsers = subscribeUsers((data) => setUsers(data));
+      const unsubExams = subscribeExams((data) => setExams(data));
       const unsubSubmissions = subscribeSubmissions((data) => setSubmissions(data));
+
       return () => {
+        if (unsubSchools) unsubSchools();
+        if (unsubClasses) unsubClasses();
+        if (unsubStudents) unsubStudents();
+        if (unsubUsers) unsubUsers();
+        if (unsubExams) unsubExams();
         if (unsubSubmissions) unsubSubmissions();
       };
-    } else if (currentUserRole === 'student' && currentUserData?.id) {
-      // Học sinh chỉ nạp bài thi của chính mình (chỉ tốn đúng 1-2 row reads có index)
-      getStudentSubmissions(currentUserData.id).then((mySubs) => {
-        setSubmissions(mySubs);
-      }).catch(() => {});
-    } else {
-      setSubmissions([]);
     }
+
+    // Học sinh: Chỉ tải đúng trường + lớp của mình, danh sách GV rút gọn, metadata đề thi & bài nộp của bản thân
+    let cancelled = false;
+    const student = currentUserData as Student;
+
+    fetchStudentContext(student.schoolId, student.classId)
+      .then((ctx) => {
+        if (cancelled) return;
+        setSchools(ctx.school ? [ctx.school] : []);
+        setClasses(ctx.studentClass ? [ctx.studentClass] : []);
+      })
+      .catch(() => {});
+
+    const unsubTeachers = subscribeTeachersLite((data) => setUsers(data));
+    const unsubExams = subscribeExams((data) => setExams(data));
+
+    getStudentSubmissions(student.id)
+      .then((mySubs) => {
+        if (!cancelled) setSubmissions(mySubs);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (unsubTeachers) unsubTeachers();
+      if (unsubExams) unsubExams();
+    };
   }, [currentUserRole, currentUserData?.id]);
 
   // Enforce 1 active device per user: auto-logout Device 1 when Device 2 logs in
@@ -155,23 +189,25 @@ export default function App() {
     setCurrentSessionId(null);
   };
 
-  // Render Portals based on Role
+  // Render Portals based on Role (Code-split lazy loading)
   if (currentUserRole === 'admin' && currentUserData) {
     return (
       <>
         <TopEdgeSecurityGuard />
-        <AdminPortal
-          currentUser={currentUserData as UserAccount}
-          onLogout={handleLogout}
-          lang={lang}
-          schools={schools}
-          classes={classes}
-          students={students}
-          users={users}
-          exams={exams}
-          submissions={submissions}
-          isLiveSync={isLiveSync}
-        />
+        <Suspense fallback={<PortalLoadingFallback lang={lang} />}>
+          <AdminPortal
+            currentUser={currentUserData as UserAccount}
+            onLogout={handleLogout}
+            lang={lang}
+            schools={schools}
+            classes={classes}
+            students={students}
+            users={users}
+            exams={exams}
+            submissions={submissions}
+            isLiveSync={isLiveSync}
+          />
+        </Suspense>
       </>
     );
   }
@@ -180,16 +216,18 @@ export default function App() {
     return (
       <>
         <TopEdgeSecurityGuard />
-        <TeacherPortal
-          teacher={currentUserData as UserAccount}
-          classes={classes}
-          students={students}
-          schools={schools}
-          exams={exams}
-          submissions={submissions}
-          onLogout={handleLogout}
-          lang={lang}
-        />
+        <Suspense fallback={<PortalLoadingFallback lang={lang} />}>
+          <TeacherPortal
+            teacher={currentUserData as UserAccount}
+            classes={classes}
+            students={students}
+            schools={schools}
+            exams={exams}
+            submissions={submissions}
+            onLogout={handleLogout}
+            lang={lang}
+          />
+        </Suspense>
       </>
     );
   }
@@ -202,21 +240,23 @@ export default function App() {
     return (
       <>
         <TopEdgeSecurityGuard />
-        <StudentPortal
-          student={student}
-          school={currentSchool}
-          studentClass={currentClass}
-          exams={exams}
-          submissions={submissions}
-          teachers={users.filter((u) => u.role === 'teacher')}
-          onLogout={handleLogout}
-          lang={lang}
-        />
+        <Suspense fallback={<PortalLoadingFallback lang={lang} />}>
+          <StudentPortal
+            student={student}
+            school={currentSchool}
+            studentClass={currentClass}
+            exams={exams}
+            submissions={submissions}
+            teachers={users.filter((u) => u.role === 'teacher')}
+            onLogout={handleLogout}
+            lang={lang}
+          />
+        </Suspense>
       </>
     );
   }
 
-  // Default: Show Login Page
+  // Default: Show Login Page immediately (0 DB pre-fetch)
   return (
     <>
       <TopEdgeSecurityGuard />

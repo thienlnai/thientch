@@ -854,35 +854,49 @@ export async function initTursoSchema(client: Client = turso, force = false): Pr
 /**
  * Test Turso connection on app load & ensure essential column migrations
  */
+let didRunStartupChecks = false;
+
 export async function testConnection(): Promise<boolean> {
   if (!isConfigured) return false;
   try {
     await turso.execute('SELECT 1');
     console.log('[Turso] Đã kết nối Turso Database thành công.');
-    turso.execute(`ALTER TABLE users ADD COLUMN schoolIds TEXT DEFAULT '[]'`).catch(() => {});
-    turso.execute(`ALTER TABLE exams ADD COLUMN requiredPassCount INTEGER DEFAULT 1`).catch(() => {});
-    turso.execute(`ALTER TABLE exams ADD COLUMN targetGrades TEXT DEFAULT '[]'`).catch(() => {});
-    turso.execute(`ALTER TABLE exams ADD COLUMN questionIds TEXT DEFAULT '[]'`).catch(() => {});
-    turso.execute(`ALTER TABLE exams ADD COLUMN totalQuestions INTEGER DEFAULT 0`).catch(() => {});
-    turso.execute(`CREATE INDEX IF NOT EXISTS idx_exams_updatedAt ON exams(updatedAt)`).catch(() => {});
-    turso.execute(`
-      CREATE TABLE IF NOT EXISTS user_sessions (
-        userId TEXT PRIMARY KEY,
-        role TEXT NOT NULL,
-        sessionId TEXT NOT NULL,
-        deviceInfo TEXT,
-        updatedAt TEXT DEFAULT (datetime('now'))
-      )
-    `).catch(() => {});
-    turso.execute(`CREATE INDEX IF NOT EXISTS idx_user_sessions_updatedAt ON user_sessions(updatedAt)`).catch(() => {});
-    // Tự động xóa các phiên đăng nhập trong user_sessions đã quá 8 giờ
-    const sessionCutoffIso = new Date(Date.now() - 8 * 60 * 60 * 1000).toISOString();
-    turso.execute({
-      sql: `DELETE FROM user_sessions WHERE updatedAt IS NOT NULL AND TRIM(updatedAt) != '' AND datetime(updatedAt) <= datetime(?)`,
-      args: [sessionCutoffIso],
-    }).catch(() => {});
-    // Tự động dọn dẹp triệt để các bản nháp thi (draft) cũ còn sót lại trong submissions
-    turso.execute(`DELETE FROM submissions WHERE id LIKE 'draft_%' OR examTitle = 'Bản nháp thi'`).catch(() => {});
+
+    const alreadyChecked =
+      didRunStartupChecks ||
+      (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('thientch_startup_checks_done') === '1');
+
+    if (!alreadyChecked) {
+      didRunStartupChecks = true;
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem('thientch_startup_checks_done', '1');
+        }
+      } catch {}
+
+      turso.execute(`ALTER TABLE users ADD COLUMN schoolIds TEXT DEFAULT '[]'`).catch(() => {});
+      turso.execute(`ALTER TABLE exams ADD COLUMN requiredPassCount INTEGER DEFAULT 1`).catch(() => {});
+      turso.execute(`ALTER TABLE exams ADD COLUMN targetGrades TEXT DEFAULT '[]'`).catch(() => {});
+      turso.execute(`ALTER TABLE exams ADD COLUMN questionIds TEXT DEFAULT '[]'`).catch(() => {});
+      turso.execute(`ALTER TABLE exams ADD COLUMN totalQuestions INTEGER DEFAULT 0`).catch(() => {});
+      turso.execute(`CREATE INDEX IF NOT EXISTS idx_exams_updatedAt ON exams(updatedAt)`).catch(() => {});
+      turso.execute(`
+        CREATE TABLE IF NOT EXISTS user_sessions (
+          userId TEXT PRIMARY KEY,
+          role TEXT NOT NULL,
+          sessionId TEXT NOT NULL,
+          deviceInfo TEXT,
+          updatedAt TEXT DEFAULT (datetime('now'))
+        )
+      `).catch(() => {});
+      turso.execute(`CREATE INDEX IF NOT EXISTS idx_user_sessions_updatedAt ON user_sessions(updatedAt)`).catch(() => {});
+      const sessionCutoffIso = new Date(Date.now() - 8 * 60 * 60 * 1000).toISOString();
+      turso.execute({
+        sql: `DELETE FROM user_sessions WHERE updatedAt IS NOT NULL AND TRIM(updatedAt) != '' AND datetime(updatedAt) <= datetime(?)`,
+        args: [sessionCutoffIso],
+      }).catch(() => {});
+      turso.execute(`DELETE FROM submissions WHERE id LIKE 'draft_%' OR examTitle = 'Bản nháp thi'`).catch(() => {});
+    }
     return true;
   } catch (err) {
     console.warn('[Turso] Không thể kết nối tới Turso:', err);

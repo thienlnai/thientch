@@ -27,7 +27,9 @@ import {
   AlertTriangle,
   ShieldCheck,
   Loader2,
-  ZoomIn
+  ZoomIn,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { ImageLightboxModal } from './ImageLightboxModal.tsx';
 
@@ -56,6 +58,8 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
   const [subjectFilter, setSubjectFilter] = useState<string>(defaultSubject !== 'all' ? defaultSubject : 'all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const BANK_PAGE_SIZE = 30;
 
   // Admin delete states
   const [questionToDelete, setQuestionToDelete] = useState<ExamQuestion | null>(null);
@@ -90,6 +94,7 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
     if (isOpen) {
       setSelectedIds(new Set());
       setSearchQuery('');
+      setCurrentPage(1);
       setQuestionToDelete(null);
       setIsBulkDeletingConfirm(false);
       if (defaultSubject && defaultSubject !== 'all') {
@@ -97,6 +102,10 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
       }
     }
   }, [isOpen, defaultSubject]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, typeFilter, subjectFilter]);
 
   // Set of IDs and titles already present in the exam
   const existingIdSet = useMemo(() => {
@@ -145,6 +154,13 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
       return true;
     });
   }, [bankQuestions, typeFilter, subjectFilter, searchQuery]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredQuestions.length / BANK_PAGE_SIZE));
+  const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
+  const pageStartIdx = (safeCurrentPage - 1) * BANK_PAGE_SIZE;
+  const paginatedQuestions = useMemo(() => {
+    return filteredQuestions.slice(pageStartIdx, pageStartIdx + BANK_PAGE_SIZE);
+  }, [filteredQuestions, pageStartIdx]);
 
   // Check if all visible questions are selected
   const isAllVisibleSelected =
@@ -407,9 +423,10 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
           </div>
         </div>
 
-        {/* Questions List */}
+        {/* Questions List (Paginated 30/page for 500+ bank speed) */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 bg-[#F8FAFC]">
-          {filteredQuestions.map((q, idx) => {
+          {paginatedQuestions.map((q, localIdx) => {
+            const idx = pageStartIdx + localIdx;
             const isSelected = selectedIds.has(q.id);
             const isExpanded = expandedId === q.id;
             const isAlreadyInExam =
@@ -653,6 +670,39 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
               </div>
             );
           })}
+
+          {filteredQuestions.length > BANK_PAGE_SIZE && (
+            <div className="pt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500 font-medium">
+                Hiển thị câu <strong>{pageStartIdx + 1}</strong>–
+                <strong>{Math.min(pageStartIdx + BANK_PAGE_SIZE, filteredQuestions.length)}</strong> /{' '}
+                <strong>{filteredQuestions.length}</strong> câu
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeCurrentPage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Trước</span>
+                </button>
+                <span className="px-2.5 py-1 rounded-lg bg-purple-50 border border-purple-200 text-purple-800 font-mono font-bold">
+                  Trang {safeCurrentPage}/{totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeCurrentPage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Sau</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {filteredQuestions.length === 0 && (
             <div className="py-12 text-center text-slate-400 space-y-2">

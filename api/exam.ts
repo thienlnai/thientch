@@ -38,7 +38,8 @@ const deletedExamLog: Array<{ id: string; deletedAt: string }> = [];
 let deltaCache: DeltaCacheEntry | null = null;
 
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 phút
-const DELTA_CACHE_TTL_MS = 4000; // 4 giây gộp yêu cầu đồng loạt từ nhiều học sinh
+const DELTA_CACHE_TTL_MS = 1500; // 1.5 giây gộp request đồng thời mà vẫn đồng bộ tức thì
+const VERSION_CACHE_TTL_MS = 1000; // 1 giây kiểm tra phiên bản 1 đề thi
 
 const parseJson = (val: any, fallback: any = []) => {
   if (!val) return fallback;
@@ -88,33 +89,64 @@ function normalizeExamMetaRow(r: any) {
 
 function mapQuestionRow(r: any, fallbackExamId: string, isBankRow = false) {
   const resolvedExamId = String(r.examId ?? r.q_examId ?? r.exam_id ?? r.sourceExamId ?? r.source_exam_id ?? fallbackExamId);
-  return {
+  const qType = String(r.type ?? r.q_type ?? 'single_choice');
+  const mediaType = String(r.mediaType ?? r.q_mediaType ?? r.media_type ?? 'none');
+  const mediaUrl = (r.mediaUrl ?? r.q_mediaUrl ?? r.media_url) || undefined;
+  const explanation = (r.explanation ?? r.q_explanation) || undefined;
+  const correctOptionId = (r.correctOptionId ?? r.q_correctOptionId ?? r.correct_option_id) || undefined;
+  const hotspotImageUrl = (r.hotspotImageUrl ?? r.q_hotspotImageUrl ?? r.hotspot_image_url) || undefined;
+  const fillBlankTemplate = (r.fillBlankTemplate ?? r.q_fillBlankTemplate ?? r.fill_blank_template) || undefined;
+
+  const options = parseJson(r.options ?? r.q_options, []);
+  const correctOptionIds = parseJson(r.correctOptionIds ?? r.q_correctOptionIds ?? r.correct_option_ids, []);
+  const matchingPairs = parseJson(r.matchingPairs ?? r.q_matchingPairs ?? r.matching_pairs, []);
+  const shuffledRightPairs = parseJson(r.shuffledRightPairs ?? r.q_shuffledRightPairs ?? r.shuffled_right_pairs, []);
+  const orderingItems = parseJson(r.orderingItems ?? r.q_orderingItems ?? r.ordering_items, []);
+  const tfStatements = parseJson(r.tfStatements ?? r.q_tfStatements ?? r.tf_statements, []);
+  const shuffledTfColumns = parseJson(r.shuffledTfColumns ?? r.q_shuffledTfColumns ?? r.shuffled_tf_columns, []);
+  const hotspotRegions = parseJson(r.hotspotRegions ?? r.q_hotspotRegions ?? r.hotspot_regions, []);
+  const fillBlankItems = parseJson(r.fillBlankItems ?? r.q_fillBlankItems ?? r.fill_blank_items, []);
+
+  // Lược bỏ các mảng rỗng/field mặc định không dùng tới để giảm 50-65% dung lượng JSON cho đề 200-500 câu
+  const mapped: any = {
     id: String(r.id ?? r.q_id),
     examId: resolvedExamId,
     orderIndex: Number(r.orderIndex ?? r.q_orderIndex ?? r.order_index ?? 0),
-    type: String(r.type ?? r.q_type ?? 'single_choice'),
+    type: qType,
     title: String(r.title ?? r.q_title ?? ''),
-    mediaType: String(r.mediaType ?? r.q_mediaType ?? r.media_type ?? 'none'),
-    mediaUrl: (r.mediaUrl ?? r.q_mediaUrl ?? r.media_url) || undefined,
-    explanation: (r.explanation ?? r.q_explanation) || undefined,
-    options: parseJson(r.options ?? r.q_options, []),
-    correctOptionId: (r.correctOptionId ?? r.q_correctOptionId ?? r.correct_option_id) || undefined,
-    correctOptionIds: parseJson(r.correctOptionIds ?? r.q_correctOptionIds ?? r.correct_option_ids, []),
-    matchingPairs: parseJson(r.matchingPairs ?? r.q_matchingPairs ?? r.matching_pairs, []),
-    shuffledRightPairs: parseJson(r.shuffledRightPairs ?? r.q_shuffledRightPairs ?? r.shuffled_right_pairs, []),
-    orderingItems: parseJson(r.orderingItems ?? r.q_orderingItems ?? r.ordering_items, []),
-    trueLabel: String(r.trueLabel ?? r.q_trueLabel ?? r.true_label ?? 'Đúng'),
-    falseLabel: String(r.falseLabel ?? r.q_falseLabel ?? r.false_label ?? 'Sai'),
-    tfStatements: parseJson(r.tfStatements ?? r.q_tfStatements ?? r.tf_statements, []),
-    shuffledTfColumns: parseJson(r.shuffledTfColumns ?? r.q_shuffledTfColumns ?? r.shuffled_tf_columns, []),
-    hotspotImageUrl: (r.hotspotImageUrl ?? r.q_hotspotImageUrl ?? r.hotspot_image_url) || undefined,
-    hotspotRegions: parseJson(r.hotspotRegions ?? r.q_hotspotRegions ?? r.hotspot_regions, []),
-    fillBlankTemplate: (r.fillBlankTemplate ?? r.q_fillBlankTemplate ?? r.fill_blank_template) || undefined,
-    fillBlankItems: parseJson(r.fillBlankItems ?? r.q_fillBlankItems ?? r.fill_blank_items, []),
-    ...(isBankRow ? { isFromBank: true, sourceExamId: r.sourceExamId ?? r.source_exam_id ?? undefined } : {}),
-    createdAt: String(r.createdAt ?? r.q_createdAt ?? new Date().toISOString()),
-    updatedAt: String(r.updatedAt ?? r.q_updatedAt ?? new Date().toISOString()),
+    mediaType,
   };
+
+  if (mediaUrl && mediaType !== 'none') mapped.mediaUrl = mediaUrl;
+  if (explanation) mapped.explanation = explanation;
+  if (Array.isArray(options) && options.length > 0) mapped.options = options;
+  if (correctOptionId) mapped.correctOptionId = correctOptionId;
+  if (Array.isArray(correctOptionIds) && correctOptionIds.length > 0) mapped.correctOptionIds = correctOptionIds;
+  if (Array.isArray(matchingPairs) && matchingPairs.length > 0) mapped.matchingPairs = matchingPairs;
+  if (Array.isArray(shuffledRightPairs) && shuffledRightPairs.length > 0) mapped.shuffledRightPairs = shuffledRightPairs;
+  if (Array.isArray(orderingItems) && orderingItems.length > 0) mapped.orderingItems = orderingItems;
+  if (qType === 'true_false') {
+    mapped.trueLabel = String(r.trueLabel ?? r.q_trueLabel ?? r.true_label ?? 'Đúng');
+    mapped.falseLabel = String(r.falseLabel ?? r.q_falseLabel ?? r.false_label ?? 'Sai');
+    if (Array.isArray(tfStatements) && tfStatements.length > 0) mapped.tfStatements = tfStatements;
+    if (Array.isArray(shuffledTfColumns) && shuffledTfColumns.length > 0) mapped.shuffledTfColumns = shuffledTfColumns;
+  } else {
+    if (Array.isArray(tfStatements) && tfStatements.length > 0) mapped.tfStatements = tfStatements;
+  }
+  if (hotspotImageUrl) mapped.hotspotImageUrl = hotspotImageUrl;
+  if (Array.isArray(hotspotRegions) && hotspotRegions.length > 0) mapped.hotspotRegions = hotspotRegions;
+  if (fillBlankTemplate) mapped.fillBlankTemplate = fillBlankTemplate;
+  if (Array.isArray(fillBlankItems) && fillBlankItems.length > 0) mapped.fillBlankItems = fillBlankItems;
+  if (isBankRow) {
+    mapped.isFromBank = true;
+    if (r.sourceExamId ?? r.source_exam_id) mapped.sourceExamId = r.sourceExamId ?? r.source_exam_id;
+  }
+  const createdAt = r.createdAt ?? r.q_createdAt;
+  const updatedAt = r.updatedAt ?? r.q_updatedAt;
+  if (createdAt) mapped.createdAt = String(createdAt);
+  if (updatedAt) mapped.updatedAt = String(updatedAt);
+
+  return mapped;
 }
 
 export function clearServerExamCache(examId?: string) {
@@ -166,6 +198,7 @@ export default async function handler(req: any, res: any) {
   }
 
   const mode = String(req.query?.mode || '').trim();
+  const forceBypass = req.query?.refresh === '1' || req.query?.force === '1';
   const now = Date.now();
 
   // =========================================================================
@@ -177,7 +210,7 @@ export default async function handler(req: any, res: any) {
       ? deletedExamLog.filter((d) => d.deletedAt > since).map((d) => d.id)
       : [];
 
-    if (deltaCache && deltaCache.since === since && now - deltaCache.checkedAt < DELTA_CACHE_TTL_MS) {
+    if (!forceBypass && deltaCache && deltaCache.since === since && now - deltaCache.checkedAt < DELTA_CACHE_TTL_MS) {
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({
         success: true,
@@ -242,7 +275,7 @@ export default async function handler(req: any, res: any) {
   // =========================================================================
   if (mode === 'version') {
     const vCached = versionCache.get(examId);
-    if (vCached && now - vCached.checkedAt < DELTA_CACHE_TTL_MS) {
+    if (!forceBypass && vCached && now - vCached.checkedAt < VERSION_CACHE_TTL_MS) {
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({
         success: true,
@@ -265,6 +298,10 @@ export default async function handler(req: any, res: any) {
         return res.status(404).json({ success: false, error: 'Exam not found' });
       }
       const updatedAt = String(row.updatedAt || '');
+      const existingCached = serverExamCache.get(examId);
+      if (existingCached && existingCached.data?.updatedAt !== updatedAt) {
+        serverExamCache.delete(examId);
+      }
       versionCache.set(examId, { updatedAt, checkedAt: now });
       res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({
@@ -278,11 +315,10 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  const forceBypass = req.query?.refresh === '1' || req.query?.force === '1';
   const minVersion = String(req.query?.v || '').trim();
   const cached = serverExamCache.get(examId);
   const isCacheFreshForVersion =
-    !minVersion || (cached?.data?.updatedAt && String(cached.data.updatedAt) === minVersion);
+    !minVersion || (cached?.data?.updatedAt && String(cached.data.updatedAt) >= minVersion);
 
   // 1. KIỂM TRA SERVER IN-MEMORY CACHE (0 LƯỢT ĐỌC TURSO)
   if (!forceBypass && cached && isCacheFreshForVersion && now - cached.cachedAt < CACHE_TTL_MS) {

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo, useEffect } from 'react';
+import React, { useState, useRef, useMemo, useEffect, useCallback, useDeferredValue } from 'react';
 import { 
   Exam, 
   ExamQuestion, 
@@ -32,6 +32,8 @@ import {
   FileText,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
   Settings,
   ListChecks,
   Split,
@@ -71,6 +73,1172 @@ export const DEFAULT_IC3_SUBJECTS = [
   'IC3 GS6 Level 2',
   'IC3 GS6 Level 3',
 ] as const;
+
+const EDITOR_QUESTIONS_PER_PAGE = 20;
+
+const QUESTION_TYPE_LABELS: Record<QuestionType, { name: string; icon: any; color: string }> = {
+  single_choice: { name: 'Chọn 1 đáp án', icon: ListChecks, color: 'text-blue-700 bg-blue-50 border-blue-200' },
+  multiple_choice: { name: 'Chọn nhiều đáp án', icon: CheckSquare, color: 'text-indigo-700 bg-indigo-50 border-indigo-200' },
+  matching: { name: 'Ghép đôi (Cặp thẻ)', icon: Split, color: 'text-amber-700 bg-amber-50 border-amber-200' },
+  ordering: { name: 'Sắp xếp thứ tự', icon: MoveVertical, color: 'text-teal-700 bg-teal-50 border-teal-200' },
+  true_false: { name: 'Đúng / Sai', icon: Check, color: 'text-rose-700 bg-rose-50 border-rose-200' },
+  hotspot: { name: 'Hotspot trên hình ảnh', icon: Crosshair, color: 'text-purple-700 bg-purple-50 border-purple-200' },
+  fill_blank: { name: 'Điền vào chỗ trống', icon: PenTool, color: 'text-emerald-700 bg-emerald-50 border-emerald-200' },
+};
+
+interface EditorQuickJumpGridProps {
+  questions: ExamQuestion[];
+  pageStartIndex: number;
+  pageEndIndex: number;
+  onJump: (idx: number) => void;
+}
+
+const EditorQuickJumpGrid = React.memo<EditorQuickJumpGridProps>(
+  ({ questions, pageStartIndex, pageEndIndex, onJump }) => (
+    <>
+      {questions.map((q, idx) => {
+        const hasTitle = !!q.title.trim();
+        const isInCurrentPage = idx >= pageStartIndex && idx < pageEndIndex;
+        return (
+          <button
+            key={q.id}
+            type="button"
+            onClick={() => onJump(idx)}
+            className={`h-11 rounded-2xl border text-xs font-mono font-bold flex flex-col items-center justify-center transition-all cursor-pointer hover:scale-105 active:scale-95 ${
+              isInCurrentPage
+                ? hasTitle
+                  ? 'bg-indigo-50/90 border-indigo-400 text-indigo-800 ring-1 ring-indigo-300'
+                  : 'bg-amber-100 border-amber-400 text-amber-900 ring-1 ring-amber-300'
+                : hasTitle
+                ? 'bg-slate-50 border-slate-300 text-slate-800 hover:border-indigo-500 hover:bg-indigo-50 hover:text-indigo-700'
+                : 'bg-amber-50 border-amber-300 text-amber-800'
+            }`}
+            title={`Câu ${idx + 1}: ${QUESTION_TYPE_LABELS[q.type].name}`}
+          >
+            <span>{idx + 1}</span>
+            <span className="text-[9px] text-slate-400 font-sans">
+              {q.type === 'single_choice' && '1ĐA'}
+              {q.type === 'multiple_choice' && 'NĐA'}
+              {q.type === 'matching' && 'G.Đôi'}
+              {q.type === 'ordering' && 'S.Xếp'}
+              {q.type === 'true_false' && 'Đ/S'}
+              {q.type === 'hotspot' && 'H.Spot'}
+              {q.type === 'fill_blank' && 'Điền'}
+            </span>
+          </button>
+        );
+      })}
+    </>
+  )
+);
+
+interface EditorQuestionCardProps {
+  question: ExamQuestion;
+  qIdx: number;
+  totalQuestions: number;
+  formattedPointsPerQuestion: string;
+  updateQuestion: (index: number, fields: Partial<ExamQuestion>) => void;
+  onMoveQuestion: (index: number, direction: 'up' | 'down') => void;
+  onDuplicateQuestion: (index: number) => void;
+  onDeleteQuestion: (index: number) => void;
+  onFileUpload: (
+    file: File,
+    onLoaded: (url: string) => void,
+    folder?: 'questions' | 'options' | 'hotspots' | 'matching' | 'ordering'
+  ) => void;
+  onVideoUpload: (file: File, onLoaded: (url: string) => void) => void;
+}
+
+const EditorQuestionCard = React.memo<EditorQuestionCardProps>(
+  ({
+    question,
+    qIdx,
+    totalQuestions,
+    formattedPointsPerQuestion,
+    updateQuestion,
+    onMoveQuestion,
+    onDuplicateQuestion,
+    onDeleteQuestion,
+    onFileUpload,
+    onVideoUpload,
+  }) => {
+    const typeConfig = QUESTION_TYPE_LABELS[question.type];
+    return (
+      <div
+        id={`question-card-${qIdx}`}
+        className="p-6 bg-white rounded-3xl shadow-md border border-slate-200/90 space-y-5 transition-all hover:shadow-lg scroll-mt-20"
+      >
+        {/* CARD TOP HEADER: NUMBER + TYPE + ACTIONS */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <span className="px-3.5 py-1.5 rounded-2xl bg-indigo-600 text-white font-bold text-xs font-mono shadow-xs">
+              CÂU {qIdx + 1}
+            </span>
+            <span className="px-2.5 py-1 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold text-xs font-mono shadow-2xs">
+              {formattedPointsPerQuestion} điểm
+            </span>
+
+            {/* Question Type Switcher */}
+            <div className="relative">
+              <select
+                value={question.type}
+                onChange={(e) => updateQuestion(qIdx, { type: e.target.value as QuestionType })}
+                className={`px-3 py-1.5 rounded-xl border font-bold text-xs cursor-pointer bg-white ${typeConfig.color}`}
+              >
+                <option value="single_choice">1. Chọn 1 đáp án</option>
+                <option value="multiple_choice">2. Chọn nhiều đáp án</option>
+                <option value="matching">3. Ghép đôi (Cặp thẻ)</option>
+                <option value="ordering">4. Sắp xếp thứ tự</option>
+                <option value="true_false">5. Đúng / Sai</option>
+                <option value="hotspot">6. Hotspot trên hình ảnh</option>
+                <option value="fill_blank">7. Điền vào chỗ trống</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Card Actions: Move up/down, Duplicate, Delete */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onMoveQuestion(qIdx, 'up')}
+              disabled={qIdx === 0}
+              className="p-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 disabled:opacity-30 cursor-pointer"
+              title="Di chuyển lên trên"
+            >
+              <ArrowUp className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onMoveQuestion(qIdx, 'down')}
+              disabled={qIdx === totalQuestions - 1}
+              className="p-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 disabled:opacity-30 cursor-pointer"
+              title="Di chuyển xuống dưới"
+            >
+              <ArrowDown className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onDuplicateQuestion(qIdx)}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 font-bold text-xs flex items-center gap-1 cursor-pointer transition-colors"
+              title="Nhân bản câu hỏi này"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Nhân bản</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onDeleteQuestion(qIdx)}
+              className="p-1.5 rounded-xl border border-red-200 hover:bg-red-50 text-red-600 font-bold text-xs cursor-pointer transition-colors"
+              title="Xóa câu hỏi này"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* SECTION 1: NỘI DUNG CÂU HỎI (TEXT) */}
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="block text-xs font-bold text-slate-800">
+              Nội Dung Câu Hỏi (Văn Bản Đề Bài) <span className="text-red-500">*</span>
+            </label>
+            <span className="text-[11px] font-medium text-indigo-600">
+              Nhấn Enter để xuống dòng (đề thi học sinh sẽ giữ nguyên định dạng xuống dòng)
+            </span>
+          </div>
+          <textarea
+            rows={4}
+            value={question.title}
+            onChange={(e) => updateQuestion(qIdx, { title: e.target.value })}
+            placeholder="Nhập nội dung câu hỏi tại đây (có thể nhấn Enter để xuống dòng)..."
+            className="w-full p-4 rounded-2xl border border-slate-300 text-sm font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50/50 focus:bg-white transition-all leading-relaxed resize-y whitespace-pre-wrap"
+          />
+        </div>
+
+        {/* SECTION 2: KẾT HỢP TEXT VÀ ẢNH / TEXT VÀ VIDEO */}
+        <div className="p-4 bg-slate-50/80 rounded-2xl border border-slate-200 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+              <Film className="w-4 h-4 text-indigo-600" />
+              <span>Đính Kèm Tài Liệu Minh Họa Cho Câu Hỏi:</span>
+            </span>
+
+            {/* Media Type Tabs */}
+            <div className="flex items-center gap-1.5 bg-slate-200/80 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => updateQuestion(qIdx, { mediaType: 'none', mediaUrl: '' })}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  question.mediaType === 'none' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Chỉ Text (Không đính kèm)
+              </button>
+              <button
+                type="button"
+                onClick={() => updateQuestion(qIdx, { mediaType: 'image' })}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                  question.mediaType === 'image' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>Hình Ảnh</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => updateQuestion(qIdx, { mediaType: 'video' })}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                  question.mediaType === 'video' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <VideoIcon className="w-3.5 h-3.5" />
+                <span>Video</span>
+              </button>
+            </div>
+          </div>
+
+          {question.mediaType === 'image' && (
+            <div className="space-y-3 pt-2 border-t border-slate-200 animate-in fade-in">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="px-3.5 py-2 rounded-xl bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Tải Ảnh Từ Máy Tính</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        onFileUpload(file, (url) => updateQuestion(qIdx, { mediaUrl: url }), 'questions');
+                      }
+                    }}
+                  />
+                </label>
+                <span className="text-xs text-slate-400 font-medium">hoặc dán liên kết URL:</span>
+                <input
+                  type="text"
+                  placeholder="https://images.unsplash.com/..."
+                  value={question.mediaUrl || ''}
+                  onChange={(e) => updateQuestion(qIdx, { mediaUrl: e.target.value })}
+                  className="flex-1 min-w-[240px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
+                />
+                {question.mediaUrl && (
+                  <button
+                    type="button"
+                    onClick={() => updateQuestion(qIdx, { mediaUrl: '' })}
+                    className="text-xs text-red-600 hover:text-red-800 font-semibold cursor-pointer"
+                  >
+                    Xóa ảnh
+                  </button>
+                )}
+              </div>
+
+              {question.mediaUrl && (
+                <div className="p-3 bg-white rounded-2xl border border-slate-200 inline-block shadow-sm">
+                  <div className="text-[11px] font-bold text-slate-500 mb-1.5">Ảnh xem trước kết hợp với nội dung đề bài:</div>
+                  <img
+                    src={question.mediaUrl}
+                    alt="Ảnh minh họa câu hỏi"
+                    className="max-h-60 rounded-xl object-contain border border-slate-100"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {question.mediaType === 'video' && (
+            <div className="space-y-3 pt-2 border-t border-slate-200 animate-in fade-in">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="px-3.5 py-2 rounded-xl bg-violet-50 border border-violet-200 hover:bg-violet-100 text-violet-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Tải Video Lên Từ Máy Tính</span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm,video/ogg,video/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        onVideoUpload(file, (url) => updateQuestion(qIdx, { mediaUrl: url }));
+                      }
+                    }}
+                  />
+                </label>
+                <span className="text-xs text-slate-400 font-medium">hoặc dán URL Video (YouTube, MP4...):</span>
+                <input
+                  type="text"
+                  placeholder="https://www.youtube.com/watch?v=... hoặc https://...mp4"
+                  value={question.mediaUrl || ''}
+                  onChange={(e) => updateQuestion(qIdx, { mediaUrl: e.target.value })}
+                  className="flex-1 min-w-[240px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
+                />
+                {question.mediaUrl && (
+                  <button
+                    type="button"
+                    onClick={() => updateQuestion(qIdx, { mediaUrl: '' })}
+                    className="text-xs text-red-600 hover:text-red-800 font-semibold cursor-pointer"
+                  >
+                    Xóa video
+                  </button>
+                )}
+              </div>
+
+              {question.mediaUrl && (
+                <div className="p-3 bg-slate-900 rounded-2xl border border-slate-800 max-w-xl shadow-md">
+                  <div className="text-[11px] font-bold text-slate-300 mb-2 flex items-center gap-1.5">
+                    <VideoIcon className="w-3.5 h-3.5 text-violet-400" />
+                    <span>Trình phát video kết hợp câu hỏi:</span>
+                  </div>
+                  {question.mediaUrl.includes('youtube.com') || question.mediaUrl.includes('youtu.be') ? (
+                    <iframe
+                      src={question.mediaUrl.replace('watch?v=', 'embed/')}
+                      title="Video câu hỏi"
+                      className="w-full aspect-video rounded-xl"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  ) : (
+                    <video
+                      src={question.mediaUrl}
+                      controls
+                      className="w-full rounded-xl max-h-64 bg-black"
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* SECTION 3: NỘI DUNG ĐÁP ÁN CHO 7 DẠNG CÂU HỎI */}
+        <div className="space-y-3 pt-2">
+          {question.type === 'single_choice' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-slate-800">
+                  Danh Sách Phương Án Trả Lời (Chọn 1 đáp án đúng):
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const opts = question.options || [];
+                    const newOpt: SingleChoiceOption = {
+                      id: `opt_${Date.now()}_${opts.length + 1}`,
+                      text: `Phương án ${String.fromCharCode(65 + opts.length)}`,
+                    };
+                    updateQuestion(qIdx, { options: [...opts, newOpt] });
+                  }}
+                  className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm phương án</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {(question.options || []).map((opt, oIdx) => {
+                  const isCorrect = question.correctOptionId === opt.id;
+                  const charLabel = String.fromCharCode(65 + oIdx);
+
+                  return (
+                    <div
+                      key={opt.id}
+                      className={`p-3.5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center gap-3 ${
+                        isCorrect
+                          ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-400'
+                          : 'bg-white border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                        <input
+                          type="radio"
+                          name={`correct_${question.id}`}
+                          checked={isCorrect}
+                          onChange={() => updateQuestion(qIdx, { correctOptionId: opt.id })}
+                          className="w-4 h-4 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <span
+                          className={`w-7 h-7 rounded-xl font-bold text-xs flex items-center justify-center ${
+                            isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {charLabel}
+                        </span>
+                        {isCorrect && (
+                          <span className="text-xs font-bold text-emerald-700 sm:hidden">
+                            (Đáp án đúng)
+                          </span>
+                        )}
+                      </label>
+
+                      <textarea
+                        rows={1}
+                        value={opt.text}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const updatedOpts = (question.options || []).map((item, idx) =>
+                            idx === oIdx ? { ...item, text: val } : item
+                          );
+                          updateQuestion(qIdx, { options: updatedOpts });
+                        }}
+                        placeholder={`Nội dung phương án ${charLabel}...`}
+                        className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-indigo-500 resize-y min-h-[38px] leading-relaxed"
+                      />
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <label
+                          className="px-2.5 py-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl border border-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                          title="Thêm hình ảnh cho phương án này"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          <span>{opt.imageUrl ? 'Đổi ảnh' : 'Thêm ảnh'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) {
+                                onFileUpload(file, (url) => {
+                                  const updatedOpts = (question.options || []).map((item, idx) =>
+                                    idx === oIdx ? { ...item, imageUrl: url } : item
+                                  );
+                                  updateQuestion(qIdx, { options: updatedOpts });
+                                }, 'options');
+                              }
+                            }}
+                          />
+                        </label>
+
+                        {opt.imageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updatedOpts = (question.options || []).map((item, idx) => {
+                                if (idx !== oIdx) return item;
+                                const { imageUrl: _removed, ...rest } = item;
+                                return rest;
+                              });
+                              updateQuestion(qIdx, { options: updatedOpts });
+                            }}
+                            className="text-xs text-red-500 hover:text-red-700"
+                          >
+                            Xóa ảnh
+                          </button>
+                        )}
+
+                        {(question.options || []).length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updatedOpts = (question.options || []).filter((_, i) => i !== oIdx);
+                              updateQuestion(qIdx, {
+                                options: updatedOpts,
+                                correctOptionId: isCorrect ? updatedOpts[0]?.id : question.correctOptionId,
+                              });
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg cursor-pointer"
+                            title="Xóa phương án"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {opt.imageUrl && (
+                        <img
+                          src={opt.imageUrl}
+                          alt="Ảnh đáp án"
+                          className="h-10 w-14 rounded-lg object-cover border border-slate-200 ml-2"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {question.type === 'multiple_choice' && (
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <label className="text-xs font-bold text-slate-800">
+                    Danh Sách Phương Án Trả Lời (Chọn nhiều đáp án đúng):
+                  </label>
+                  <p className="text-[11px] text-indigo-700 font-semibold">
+                    💡 Đã chọn {question.correctOptionIds?.length || 0} đáp án đúng. Số lượng đáp án học sinh chọn khi thi sẽ bằng đúng số đáp án này.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const opts = question.options || [];
+                    const newOpt: SingleChoiceOption = {
+                      id: `opt_${Date.now()}_${opts.length + 1}`,
+                      text: `Phương án ${String.fromCharCode(65 + opts.length)}`,
+                    };
+                    updateQuestion(qIdx, { options: [...opts, newOpt] });
+                  }}
+                  className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm phương án</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {(question.options || []).map((opt, oIdx) => {
+                  const correctIds = question.correctOptionIds || [];
+                  const isCorrect = correctIds.includes(opt.id);
+                  const charLabel = String.fromCharCode(65 + oIdx);
+
+                  return (
+                    <div
+                      key={opt.id}
+                      className={`p-3.5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center gap-3 ${
+                        isCorrect
+                          ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-400'
+                          : 'bg-white border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={isCorrect}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              updateQuestion(qIdx, { correctOptionIds: [...correctIds, opt.id] });
+                            } else {
+                              updateQuestion(qIdx, { correctOptionIds: correctIds.filter((id) => id !== opt.id) });
+                            }
+                          }}
+                          className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500"
+                        />
+                        <span
+                          className={`w-7 h-7 rounded-xl font-bold text-xs flex items-center justify-center ${
+                            isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {charLabel}
+                        </span>
+                      </label>
+
+                      <textarea
+                        rows={1}
+                        value={opt.text}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const updatedOpts = (question.options || []).map((item, idx) =>
+                            idx === oIdx ? { ...item, text: val } : item
+                          );
+                          updateQuestion(qIdx, { options: updatedOpts });
+                        }}
+                        placeholder={`Nội dung phương án ${charLabel}...`}
+                        className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-indigo-500 resize-y min-h-[38px] leading-relaxed"
+                      />
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <label
+                          className="px-2.5 py-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl border border-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                          title="Thêm hình ảnh cho phương án này"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          <span>{opt.imageUrl ? 'Đổi ảnh' : 'Thêm ảnh'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) {
+                                onFileUpload(file, (url) => {
+                                  const updatedOpts = (question.options || []).map((item, idx) =>
+                                    idx === oIdx ? { ...item, imageUrl: url } : item
+                                  );
+                                  updateQuestion(qIdx, { options: updatedOpts });
+                                }, 'options');
+                              }
+                            }}
+                          />
+                        </label>
+
+                        {opt.imageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updatedOpts = (question.options || []).map((item, idx) => {
+                                if (idx !== oIdx) return item;
+                                const { imageUrl: _removed, ...rest } = item;
+                                return rest;
+                              });
+                              updateQuestion(qIdx, { options: updatedOpts });
+                            }}
+                            className="text-xs text-red-500 hover:text-red-700"
+                          >
+                            Xóa ảnh
+                          </button>
+                        )}
+
+                        {(question.options || []).length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updatedOpts = (question.options || []).filter((_, i) => i !== oIdx);
+                              updateQuestion(qIdx, {
+                                options: updatedOpts,
+                                correctOptionIds: correctIds.filter((id) => id !== opt.id),
+                              });
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg cursor-pointer"
+                            title="Xóa phương án"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {opt.imageUrl && (
+                        <img
+                          src={opt.imageUrl}
+                          alt="Ảnh đáp án"
+                          className="h-10 w-14 rounded-lg object-cover border border-slate-200 ml-2"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {question.type === 'matching' && (
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <label className="text-xs font-bold text-slate-800">
+                    Cấu Hình Các Cặp Thẻ Ghép Đôi:
+                  </label>
+                  <p className="text-[11px] text-amber-700 font-semibold">
+                    💡 Cột bên trái có thể bao gồm cả Text và Hình ảnh minh họa tải lên từ máy tính!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pairs = question.matchingPairs || [];
+                    const newPair: MatchingPair = {
+                      id: `pair_${Date.now()}_${pairs.length + 1}`,
+                      leftText: `Mục ${pairs.length + 1}`,
+                      rightText: `Định nghĩa ${pairs.length + 1}`,
+                    };
+                    updateQuestion(qIdx, { matchingPairs: [...pairs, newPair], shuffledRightPairs: [] });
+                  }}
+                  className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm cặp ghép đôi</span>
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {(question.matchingPairs || []).map((pair, pIdx) => (
+                  <div
+                    key={pair.id}
+                    className="p-4 bg-slate-50/70 rounded-2xl border border-slate-200/90 grid grid-cols-1 md:grid-cols-2 gap-4 items-start relative group shadow-xs"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                          <span className="w-5 h-5 rounded-full bg-slate-700 text-white flex items-center justify-center text-[10px] font-bold">
+                            {pIdx + 1}
+                          </span>
+                          <span>Cột Bên Trái (Thẻ Khái Niệm / Hình Ảnh):</span>
+                        </span>
+
+                        <label className="px-2.5 py-1 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-xl border border-indigo-200 flex items-center gap-1 cursor-pointer transition-colors">
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          <span>{pair.leftImageUrl ? 'Đổi ảnh trái' : 'Thêm ảnh trái'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) {
+                                onFileUpload(file, (url) => {
+                                  const updated = (question.matchingPairs || []).map((item, idx) =>
+                                    idx === pIdx ? { ...item, leftImageUrl: url } : item
+                                  );
+                                  updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
+                                }, 'matching');
+                              }
+                            }}
+                          />
+                        </label>
+                      </div>
+
+                      <textarea
+                        rows={2}
+                        value={pair.leftText}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const updated = (question.matchingPairs || []).map((item, idx) =>
+                            idx === pIdx ? { ...item, leftText: val } : item
+                          );
+                          updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
+                        }}
+                        placeholder="Nội dung chữ vế trái (ví dụ: CPU, DNS...)..."
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white resize-y leading-relaxed"
+                      />
+
+                      {pair.leftImageUrl && (
+                        <div className="flex items-center gap-2 p-2 bg-white rounded-xl border border-indigo-100">
+                          <img
+                            src={pair.leftImageUrl}
+                            alt={`Ảnh thẻ ${pIdx + 1}`}
+                            className="h-16 w-24 object-cover rounded-lg border border-slate-200"
+                          />
+                          <div className="flex-1 text-[11px] text-slate-500">
+                            <p className="font-semibold text-slate-700">Đã đính kèm ảnh cho thẻ trái</p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = (question.matchingPairs || []).map((item, idx) => {
+                                  if (idx !== pIdx) return item;
+                                  const { leftImageUrl: _removed, ...rest } = item;
+                                  return rest;
+                                });
+                                updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
+                              }}
+                              className="text-red-500 hover:text-red-700 font-bold mt-1 cursor-pointer"
+                            >
+                              Xóa ảnh này
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-indigo-700">
+                          Khớp Với Vế Phải Tương Ứng:
+                        </span>
+                        {(question.matchingPairs || []).length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const updated = (question.matchingPairs || []).filter((_, i) => i !== pIdx);
+                              updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
+                            }}
+                            className="text-slate-400 hover:text-red-600 p-1 cursor-pointer"
+                            title="Xóa cặp ghép này"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      <textarea
+                        rows={2}
+                        value={pair.rightText}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const updated = (question.matchingPairs || []).map((item, idx) =>
+                            idx === pIdx ? { ...item, rightText: val } : item
+                          );
+                          updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
+                        }}
+                        placeholder="Nội dung định nghĩa / giải nghĩa vế phải..."
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white resize-y leading-relaxed"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {question.type === 'ordering' && (
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <label className="text-xs font-bold text-slate-800">
+                    Thứ Tự Đúng Chuẩn Của Quy Trình:
+                  </label>
+                  <p className="text-[11px] text-slate-500">
+                    Giáo viên nhập theo trình tự 1, 2, 3... Hệ thống sẽ tự xáo trộn khi học sinh thi để kéo thả sắp xếp lại.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const items = question.orderingItems || [];
+                    const newItem: OrderingItem = {
+                      id: `ord_${Date.now()}_${items.length + 1}`,
+                      text: `Bước ${items.length + 1}`,
+                    };
+                    updateQuestion(qIdx, { orderingItems: [...items, newItem] });
+                  }}
+                  className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm bước quy trình</span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {(question.orderingItems || []).map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="p-3 bg-white rounded-2xl border border-slate-200 flex items-center gap-3 shadow-xs"
+                  >
+                    <span className="w-7 h-7 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center font-bold text-xs font-mono shrink-0">
+                      {idx + 1}
+                    </span>
+                    <textarea
+                      rows={1}
+                      value={item.text}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        const updated = (question.orderingItems || []).map((it, i) =>
+                          i === idx ? { ...it, text: nextVal } : it
+                        );
+                        updateQuestion(qIdx, { orderingItems: updated });
+                      }}
+                      placeholder={`Nội dung bước ${idx + 1}...`}
+                      className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold resize-y min-h-[38px] leading-relaxed"
+                    />
+                    {(question.orderingItems || []).length > 2 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = (question.orderingItems || []).filter((_, i) => i !== idx);
+                          updateQuestion(qIdx, { orderingItems: updated });
+                        }}
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {question.type === 'true_false' && (
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-indigo-50/70 border border-indigo-200 rounded-2xl text-xs">
+                <div className="font-bold text-indigo-950">
+                  Tùy Biến Tiêu Đề Hai Cột:
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-600 font-semibold">Cột 1:</span>
+                    <input
+                      type="text"
+                      value={question.trueLabel || 'Đúng'}
+                      onChange={(e) => updateQuestion(qIdx, { trueLabel: e.target.value })}
+                      placeholder="Đúng / Có / Nên"
+                      className="w-24 px-2.5 py-1 rounded-xl border border-slate-300 bg-white font-bold text-xs"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-600 font-semibold">Cột 2:</span>
+                    <input
+                      type="text"
+                      value={question.falseLabel || 'Sai'}
+                      onChange={(e) => updateQuestion(qIdx, { falseLabel: e.target.value })}
+                      placeholder="Sai / Không / Không nên"
+                      className="w-24 px-2.5 py-1 rounded-xl border border-slate-300 bg-white font-bold text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-slate-800">
+                  Danh Sách Câu Khẳng Định & Đáp Án Chuẩn:
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const statements = question.tfStatements || [];
+                    const newSt: TrueFalseStatement = {
+                      id: `tf_${Date.now()}_${statements.length + 1}`,
+                      statement: `Nhận định số ${statements.length + 1}`,
+                      isTrue: true,
+                    };
+                    updateQuestion(qIdx, { tfStatements: [...statements, newSt] });
+                  }}
+                  className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm nhận định</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {(question.tfStatements || []).map((st, idx) => (
+                  <div
+                    key={st.id}
+                    className="p-3 bg-white rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs"
+                  >
+                    <textarea
+                      rows={1}
+                      value={st.statement}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        const updated = (question.tfStatements || []).map((s, i) =>
+                          i === idx ? { ...s, statement: nextVal } : s
+                        );
+                        updateQuestion(qIdx, { tfStatements: updated });
+                      }}
+                      placeholder={`Nội dung nhận định ${idx + 1}...`}
+                      className="flex-1 px-3 py-2 rounded-xl border border-slate-300 font-semibold resize-y min-h-[38px] leading-relaxed"
+                    />
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = (question.tfStatements || []).map((s, i) =>
+                            i === idx ? { ...s, isTrue: true } : s
+                          );
+                          updateQuestion(qIdx, { tfStatements: updated });
+                        }}
+                        className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer transition-all ${
+                          st.isTrue
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        ✓ {question.trueLabel || 'Đúng'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const updated = (question.tfStatements || []).map((s, i) =>
+                            i === idx ? { ...s, isTrue: false } : s
+                          );
+                          updateQuestion(qIdx, { tfStatements: updated });
+                        }}
+                        className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer transition-all ${
+                          !st.isTrue
+                            ? 'bg-red-600 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        ✕ {question.falseLabel || 'Sai'}
+                      </button>
+
+                      {(question.tfStatements || []).length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = (question.tfStatements || []).filter((_, i) => i !== idx);
+                            updateQuestion(qIdx, { tfStatements: updated });
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {question.type === 'hotspot' && (
+            <div className="space-y-4">
+              <div className="p-4 bg-purple-50/70 border border-purple-200 rounded-2xl space-y-3 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <span className="font-bold text-purple-950">
+                    Hình Ảnh Khảo Thí Hotspot:
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <label className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold flex items-center gap-1.5 cursor-pointer shadow-xs">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Tải Ảnh Từ Máy Tính</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            onFileUpload(file, (url) => updateQuestion(qIdx, { hotspotImageUrl: url }), 'hotspots');
+                          }
+                        }}
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Hoặc dán URL ảnh..."
+                      value={question.hotspotImageUrl || ''}
+                      onChange={(e) => updateQuestion(qIdx, { hotspotImageUrl: e.target.value })}
+                      className="px-3 py-1.5 rounded-xl border border-purple-300 bg-white text-xs w-48"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-purple-800 leading-relaxed">
+                  Nhấn giữ và kéo chuột trên ảnh bên dưới để vẽ các <strong>vùng đúng hình chữ nhật</strong>. Có thể vẽ nhiều vùng đúng. Khi học sinh thi, số điểm học sinh chọn đúng số điểm bằng số vùng vẽ này.
+                </p>
+              </div>
+
+              <div className="p-3 bg-white rounded-2xl border border-slate-200 shadow-sm">
+                <HotspotCanvas
+                  imageUrl={
+                    question.hotspotImageUrl ||
+                    'https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1200&q=80'
+                  }
+                  questionTitle={question.title}
+                  questionLabel={`Câu hỏi ${qIdx + 1}`}
+                  isEditor={true}
+                  regions={question.hotspotRegions || []}
+                  onRegionsChange={(regions) => updateQuestion(qIdx, { hotspotRegions: regions })}
+                />
+              </div>
+            </div>
+          )}
+
+          {question.type === 'fill_blank' && (
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1">
+                  Đoạn Văn Chứa Ký Hiệu Chỗ Trống (Ví dụ: [b1], [b2]):
+                </label>
+                <textarea
+                  rows={3}
+                  value={question.fillBlankTemplate || ''}
+                  onChange={(e) => updateQuestion(qIdx, { fillBlankTemplate: e.target.value })}
+                  placeholder="Ví dụ: Trong mô hình TCP/IP, cổng 80 được sử dụng cho giao thức [b1], còn cổng 443 dùng cho giao thức [b2]..."
+                  className="w-full p-3 rounded-2xl border border-slate-300 text-xs font-mono font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50 focus:bg-white resize-y leading-relaxed"
+                />
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-800">
+                    Cấu Hình Các Lựa Chọn Dropdown Cho Từng Vị Trí:
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const items = question.fillBlankItems || [];
+                      const code = `[b${items.length + 1}]`;
+                      const newItem: FillBlankItem = {
+                        id: `fb_${Date.now()}_${items.length + 1}`,
+                        placeholderCode: code,
+                        options: ['Lựa chọn 1', 'Lựa chọn 2', 'Lựa chọn 3'],
+                        correctAnswer: 'Lựa chọn 1',
+                      };
+                      updateQuestion(qIdx, { fillBlankItems: [...items, newItem] });
+                    }}
+                    className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Thêm vị trí chỗ trống</span>
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  {(question.fillBlankItems || []).map((b, bIdx) => (
+                    <div
+                      key={b.id}
+                      className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            {b.placeholderCode}
+                          </span>
+                          <span className="font-semibold text-slate-700">
+                            Các phương án trong menu sổ xuống (cách nhau bởi dấu phẩy):
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = (question.fillBlankItems || []).filter((_, i) => i !== bIdx);
+                            updateQuestion(qIdx, { fillBlankItems: updated });
+                          }}
+                          className="text-slate-400 hover:text-red-600 p-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={b.options.join(', ')}
+                        onChange={(e) => {
+                          const opts = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
+                          const updated = (question.fillBlankItems || []).map((item, idx) => {
+                            if (idx !== bIdx) return item;
+                            const nextCorrect =
+                              !opts.includes(item.correctAnswer) && opts.length > 0
+                                ? opts[0]
+                                : item.correctAnswer;
+                            return { ...item, options: opts, correctAnswer: nextCorrect };
+                          });
+                          updateQuestion(qIdx, { fillBlankItems: updated });
+                        }}
+                        placeholder="Nhập các lựa chọn cách nhau bởi dấu phẩy: HTTP, FTP, HTTPS..."
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
+                      />
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <span className="font-bold text-emerald-700">Đáp Án Đúng Chuẩn:</span>
+                        <select
+                          value={b.correctAnswer}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const updated = (question.fillBlankItems || []).map((item, idx) =>
+                              idx === bIdx ? { ...item, correctAnswer: val } : item
+                            );
+                            updateQuestion(qIdx, { fillBlankItems: updated });
+                          }}
+                          className="px-3 py-1.5 rounded-xl border border-emerald-300 bg-white text-xs font-bold text-emerald-900"
+                        >
+                          {b.options.map((opt, oIdx) => (
+                            <option key={oIdx} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* SECTION 4: LỜI GIẢI THÍCH CHI TIẾT */}
+        <div className="space-y-1.5 pt-4 border-t border-slate-100">
+          <label className="block text-xs font-bold text-slate-700 flex items-center gap-1.5">
+            <HelpCircle className="w-3.5 h-3.5 text-indigo-600" />
+            <span>Lời Giải Thích Đáp Án (Học sinh sẽ xem được sau khi nộp bài):</span>
+          </label>
+          <textarea
+            rows={2}
+            value={question.explanation || ''}
+            onChange={(e) => updateQuestion(qIdx, { explanation: e.target.value })}
+            placeholder="Nhập giải thích vì sao đáp án này là đúng..."
+            className="w-full p-3 rounded-2xl border border-slate-300 text-xs text-slate-700 font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50/60 focus:bg-white transition-all resize-y leading-relaxed"
+          />
+        </div>
+      </div>
+    );
+  }
+);
 
 interface ExamEditorModalProps {
   initialExam?: Exam | null;
@@ -282,6 +1450,34 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isBankModalOpen, setIsBankModalOpen] = useState(false);
 
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const totalPages = Math.max(1, Math.ceil(questions.length / EDITOR_QUESTIONS_PER_PAGE));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const pageStartIndex = (safePage - 1) * EDITOR_QUESTIONS_PER_PAGE;
+  const pageEndIndex = Math.min(questions.length, pageStartIndex + EDITOR_QUESTIONS_PER_PAGE);
+  const paginatedQuestions = useMemo(
+    () => questions.slice(pageStartIndex, pageEndIndex),
+    [questions, pageStartIndex, pageEndIndex]
+  );
+
+  // Trì hoãn tính kích thước payload & bảng mục lục bên phải để gõ phím không bị lag khi đề có 500 câu
+  const deferredQuestions = useDeferredValue(questions);
+  const payloadStats = useMemo(() => {
+    return estimateExamPayloadSize(deferredQuestions);
+  }, [deferredQuestions]);
+
+  // Scroll to question (tự động chuyển sang trang chứa câu hỏi trước khi cuộn)
+  const scrollToQuestion = useCallback((idx: number) => {
+    const targetPage = Math.floor(Math.max(0, idx) / EDITOR_QUESTIONS_PER_PAGE) + 1;
+    setCurrentPage(targetPage);
+    setTimeout(() => {
+      const el = document.getElementById(`question-card-${idx}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 60);
+  }, []);
+
   // Xử lý chọn câu hỏi từ Ngân hàng câu hỏi: giữ nguyên ID gốc để liên kết trực tiếp, KHÔNG tạo câu hỏi mới vào CSDL
   const handleSelectFromBank = (newQuestions: ExamQuestion[]) => {
     if (!newQuestions || newQuestions.length === 0) return;
@@ -304,21 +1500,11 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     setTimeout(() => scrollToQuestion(currentCount), 150);
   };
 
-  // Tính toán dung lượng dữ liệu đề thi theo thời gian thực
-  const payloadStats = useMemo(() => {
-    return estimateExamPayloadSize(questions);
-  }, [questions]);
-
-  // Scroll to question
-  const scrollToQuestion = (idx: number) => {
-    const el = document.getElementById(`question-card-${idx}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
+  const initialExamIdRef = useRef(initialExam?.id);
+  initialExamIdRef.current = initialExam?.id;
 
   // Helper tải hình ảnh: Tối ưu WebP và tải trực tiếp lên GitHub Storage
-  const handleFileUpload = async (
+  const handleFileUpload = useCallback(async (
     file: File,
     onLoaded: (url: string) => void,
     folder: 'questions' | 'options' | 'hotspots' | 'matching' | 'ordering' = 'questions'
@@ -363,10 +1549,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     } finally {
       setIsCompressingImage(false);
     }
-  };
+  }, []);
 
   // Helper video upload: tải trực tiếp lên GitHub Storage
-  const handleVideoUpload = async (file: File, onLoaded: (url: string) => void) => {
+  const handleVideoUpload = useCallback(async (file: File, onLoaded: (url: string) => void) => {
     if (file.size > 25 * 1024 * 1024) {
       alert('Khuyến nghị: Với video trên 25MB, hãy sử dụng đường dẫn URL YouTube hoặc đám mây để học sinh tải nhanh nhất!');
     }
@@ -395,14 +1581,14 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
       }
     };
     reader.readAsDataURL(file);
-  };
+  }, []);
 
-  // Update specific question (immutable functional update)
-  const updateQuestion = (index: number, fields: Partial<ExamQuestion>) => {
+  // Update specific question (immutable functional update - stable reference for React.memo)
+  const updateQuestion = useCallback((index: number, fields: Partial<ExamQuestion>) => {
     setQuestions((prev) =>
       prev.map((q, i) => (i === index ? { ...q, ...fields } : q))
     );
-  };
+  }, []);
 
   // Add new question
   const handleAddQuestion = (type: QuestionType) => {
@@ -501,43 +1687,48 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     setTimeout(() => scrollToQuestion(nextIdx), 100);
   };
 
-  const handleDeleteQuestion = (index: number) => {
-    if (questions.length <= 1) {
-      alert('Đề thi phải có ít nhất 1 câu hỏi!');
-      return;
-    }
-    const updated = questions.filter((_, i) => i !== index);
-    setQuestions(updated);
-  };
+  const handleDeleteQuestion = useCallback((index: number) => {
+    setQuestions((prev) => {
+      if (prev.length <= 1) {
+        alert('Đề thi phải có ít nhất 1 câu hỏi!');
+        return prev;
+      }
+      return prev.filter((_, i) => i !== index);
+    });
+  }, []);
 
-  const handleDuplicateQuestion = (index: number) => {
-    const target = questions[index];
-    const clone: ExamQuestion = {
-      ...JSON.parse(JSON.stringify(target)),
-      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      examId: initialExam?.id,
-      isFromBank: false,
-      sourceExamId: undefined,
-      sourceExamTitle: undefined,
-      title: `${target.title} (Bản sao)`,
-    };
-    const updated = [...questions.slice(0, index + 1), clone, ...questions.slice(index + 1)];
-    setQuestions(updated);
+  const handleDuplicateQuestion = useCallback((index: number) => {
+    setQuestions((prev) => {
+      const target = prev[index];
+      if (!target) return prev;
+      const clone: ExamQuestion = {
+        ...JSON.parse(JSON.stringify(target)),
+        id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        examId: initialExamIdRef.current,
+        isFromBank: false,
+        sourceExamId: undefined,
+        sourceExamTitle: undefined,
+        title: `${target.title} (Bản sao)`,
+      };
+      return [...prev.slice(0, index + 1), clone, ...prev.slice(index + 1)];
+    });
     setTimeout(() => scrollToQuestion(index + 1), 100);
-  };
+  }, [scrollToQuestion]);
 
-  const handleMoveQuestion = (index: number, direction: 'up' | 'down') => {
-    if ((direction === 'up' && index === 0) || (direction === 'down' && index === questions.length - 1)) {
-      return;
-    }
+  const handleMoveQuestion = useCallback((index: number, direction: 'up' | 'down') => {
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    const updated = [...questions];
-    const temp = updated[index];
-    updated[index] = updated[targetIndex];
-    updated[targetIndex] = temp;
-    setQuestions(updated);
-    setTimeout(() => scrollToQuestion(targetIndex), 50);
-  };
+    setQuestions((prev) => {
+      if ((direction === 'up' && index === 0) || (direction === 'down' && index >= prev.length - 1)) {
+        return prev;
+      }
+      const updated = [...prev];
+      const temp = updated[index];
+      updated[index] = updated[targetIndex];
+      updated[targetIndex] = temp;
+      return updated;
+    });
+    setTimeout(() => scrollToQuestion(targetIndex), 60);
+  }, [scrollToQuestion]);
 
   const handleToggleClass = (id: string) => {
     if (classIds.includes(id)) {
@@ -1387,1108 +2578,103 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                 </div>
               )}
 
-              {questions.map((question, qIdx) => {
-                const typeConfig = questionTypeLabels[question.type];
-                const TypeIcon = typeConfig.icon;
-
-                return (
-                  <div
-                    key={question.id}
-                    id={`question-card-${qIdx}`}
-                    className="p-6 bg-white rounded-3xl shadow-md border border-slate-200/90 space-y-5 transition-all hover:shadow-lg scroll-mt-20"
-                  >
-                    {/* CARD TOP HEADER: NUMBER + TYPE + ACTIONS */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
-                      <div className="flex items-center gap-2 sm:gap-3">
-                        <span className="px-3.5 py-1.5 rounded-2xl bg-indigo-600 text-white font-bold text-xs font-mono shadow-xs">
-                          CÂU {qIdx + 1}
-                        </span>
-                        <span className="px-2.5 py-1 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold text-xs font-mono shadow-2xs">
-                          {formattedPointsPerQuestion} điểm
-                        </span>
-
-                        {/* Question Type Switcher */}
-                        <div className="relative">
-                          <select
-                            value={question.type}
-                            onChange={(e) => updateQuestion(qIdx, { type: e.target.value as QuestionType })}
-                            className={`px-3 py-1.5 rounded-xl border font-bold text-xs cursor-pointer bg-white ${typeConfig.color}`}
-                          >
-                            <option value="single_choice">1. Chọn 1 đáp án</option>
-                            <option value="multiple_choice">2. Chọn nhiều đáp án</option>
-                            <option value="matching">3. Ghép đôi (Cặp thẻ)</option>
-                            <option value="ordering">4. Sắp xếp thứ tự</option>
-                            <option value="true_false">5. Đúng / Sai</option>
-                            <option value="hotspot">6. Hotspot trên hình ảnh</option>
-                            <option value="fill_blank">7. Điền vào chỗ trống</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      {/* Card Actions: Move up/down, Duplicate, Delete */}
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleMoveQuestion(qIdx, 'up')}
-                          disabled={qIdx === 0}
-                          className="p-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 disabled:opacity-30 cursor-pointer"
-                          title="Di chuyển lên trên"
-                        >
-                          <ArrowUp className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleMoveQuestion(qIdx, 'down')}
-                          disabled={qIdx === questions.length - 1}
-                          className="p-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-500 disabled:opacity-30 cursor-pointer"
-                          title="Di chuyển xuống dưới"
-                        >
-                          <ArrowDown className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDuplicateQuestion(qIdx)}
-                          className="px-2.5 py-1.5 rounded-xl border border-slate-200 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 font-bold text-xs flex items-center gap-1 cursor-pointer transition-colors"
-                          title="Nhân bản câu hỏi này"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Nhân bản</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteQuestion(qIdx)}
-                          className="p-1.5 rounded-xl border border-red-200 hover:bg-red-50 text-red-600 font-bold text-xs cursor-pointer transition-colors"
-                          title="Xóa câu hỏi này"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* SECTION 1: NỘI DUNG CÂU HỎI (TEXT) */}
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label className="block text-xs font-bold text-slate-800">
-                          Nội Dung Câu Hỏi (Văn Bản Đề Bài) <span className="text-red-500">*</span>
-                        </label>
-                        <span className="text-[11px] font-medium text-indigo-600">
-                          Nhấn Enter để xuống dòng (đề thi học sinh sẽ giữ nguyên định dạng xuống dòng)
-                        </span>
-                      </div>
-                      <textarea
-                        rows={4}
-                        value={question.title}
-                        onChange={(e) => updateQuestion(qIdx, { title: e.target.value })}
-                        placeholder="Nhập nội dung câu hỏi tại đây (có thể nhấn Enter để xuống dòng)..."
-                        className="w-full p-4 rounded-2xl border border-slate-300 text-sm font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50/50 focus:bg-white transition-all leading-relaxed resize-y whitespace-pre-wrap"
-                      />
-                    </div>
-
-                    {/* SECTION 2: KẾT HỢP TEXT VÀ ẢNH / TEXT VÀ VIDEO */}
-                    <div className="p-4 bg-slate-50/80 rounded-2xl border border-slate-200 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                          <Film className="w-4 h-4 text-indigo-600" />
-                          <span>Đính Kèm Tài Liệu Minh Họa Cho Câu Hỏi:</span>
-                        </span>
-                        
-                        {/* Media Type Tabs */}
-                        <div className="flex items-center gap-1.5 bg-slate-200/80 p-1 rounded-xl">
-                          <button
-                            type="button"
-                            onClick={() => updateQuestion(qIdx, { mediaType: 'none', mediaUrl: '' })}
-                            className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                              question.mediaType === 'none' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                            }`}
-                          >
-                            Chỉ Text (Không đính kèm)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => updateQuestion(qIdx, { mediaType: 'image' })}
-                            className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                              question.mediaType === 'image' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                            }`}
-                          >
-                            <ImageIcon className="w-3.5 h-3.5" />
-                            <span>Hình Ảnh</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => updateQuestion(qIdx, { mediaType: 'video' })}
-                            className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                              question.mediaType === 'video' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                            }`}
-                          >
-                            <VideoIcon className="w-3.5 h-3.5" />
-                            <span>Video</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Case A: Hình ảnh kèm theo */}
-                      {question.mediaType === 'image' && (
-                        <div className="space-y-3 pt-2 border-t border-slate-200 animate-in fade-in">
-                          <div className="flex flex-wrap items-center gap-3">
-                            <label className="px-3.5 py-2 rounded-xl bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors">
-                              <Upload className="w-3.5 h-3.5" />
-                              <span>Tải Ảnh Từ Máy Tính</span>
-                              <input
-                                type="file"
-                                accept="image/*"
-                                className="hidden"
-                                onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) {
-                                    handleFileUpload(file, (url) => updateQuestion(qIdx, { mediaUrl: url }), 'questions');
-                                  }
-                                }}
-                              />
-                            </label>
-                            <span className="text-xs text-slate-400 font-medium">hoặc dán liên kết URL:</span>
-                            <input
-                              type="text"
-                              placeholder="https://images.unsplash.com/..."
-                              value={question.mediaUrl || ''}
-                              onChange={(e) => updateQuestion(qIdx, { mediaUrl: e.target.value })}
-                              className="flex-1 min-w-[240px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
-                            />
-                            {question.mediaUrl && (
-                              <button
-                                type="button"
-                                onClick={() => updateQuestion(qIdx, { mediaUrl: '' })}
-                                className="text-xs text-red-600 hover:text-red-800 font-semibold cursor-pointer"
-                              >
-                                Xóa ảnh
-                              </button>
-                            )}
-                          </div>
-
-                          {question.mediaUrl && (
-                            <div className="p-3 bg-white rounded-2xl border border-slate-200 inline-block shadow-sm">
-                              <div className="text-[11px] font-bold text-slate-500 mb-1.5">Ảnh xem trước kết hợp với nội dung đề bài:</div>
-                              <img
-                                src={question.mediaUrl}
-                                alt="Ảnh minh họa câu hỏi"
-                                className="max-h-60 rounded-xl object-contain border border-slate-100"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Case B: Video kèm theo (Tải từ máy tính hoặc YouTube/URL) */}
-                      {question.mediaType === 'video' && (
-                        <div className="space-y-3 pt-2 border-t border-slate-200 animate-in fade-in">
-                          <div className="flex flex-wrap items-center gap-3">
-                            <label className="px-3.5 py-2 rounded-xl bg-violet-50 border border-violet-200 hover:bg-violet-100 text-violet-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs">
-                              <Upload className="w-3.5 h-3.5" />
-                              <span>Tải Video Lên Từ Máy Tính</span>
-                              <input
-                                type="file"
-                                accept="video/mp4,video/webm,video/ogg,video/*"
-                                className="hidden"
-                                onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) {
-                                    handleVideoUpload(file, (url) => updateQuestion(qIdx, { mediaUrl: url }));
-                                  }
-                                }}
-                              />
-                            </label>
-                            <span className="text-xs text-slate-400 font-medium">hoặc dán URL Video (YouTube, MP4...):</span>
-                            <input
-                              type="text"
-                              placeholder="https://www.youtube.com/watch?v=... hoặc https://...mp4"
-                              value={question.mediaUrl || ''}
-                              onChange={(e) => updateQuestion(qIdx, { mediaUrl: e.target.value })}
-                              className="flex-1 min-w-[240px] px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
-                            />
-                            {question.mediaUrl && (
-                              <button
-                                type="button"
-                                onClick={() => updateQuestion(qIdx, { mediaUrl: '' })}
-                                className="text-xs text-red-600 hover:text-red-800 font-semibold cursor-pointer"
-                              >
-                                Xóa video
-                              </button>
-                            )}
-                          </div>
-
-                          {question.mediaUrl && (
-                            <div className="p-3 bg-slate-900 rounded-2xl border border-slate-800 max-w-xl shadow-md">
-                              <div className="text-[11px] font-bold text-slate-300 mb-2 flex items-center gap-1.5">
-                                <VideoIcon className="w-3.5 h-3.5 text-violet-400" />
-                                <span>Trình phát video kết hợp câu hỏi:</span>
-                              </div>
-                              {question.mediaUrl.includes('youtube.com') || question.mediaUrl.includes('youtu.be') ? (
-                                <iframe
-                                  src={question.mediaUrl.replace('watch?v=', 'embed/')}
-                                  title="Video câu hỏi"
-                                  className="w-full aspect-video rounded-xl"
-                                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                                  allowFullScreen
-                                />
-                              ) : (
-                                <video
-                                  src={question.mediaUrl}
-                                  controls
-                                  className="w-full rounded-xl max-h-64 bg-black"
-                                />
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* SECTION 3: NỘI DUNG ĐÁP ÁN CHO 7 DẠNG CÂU HỎI */}
-                    <div className="space-y-3 pt-2">
-                      
-                      {/* ================= DẠNG 1: CHỌN 1 ĐÁP ÁN ================= */}
-                      {question.type === 'single_choice' && (
-                        <div className="space-y-3">
-                          <div className="flex items-center justify-between">
-                            <label className="text-xs font-bold text-slate-800">
-                              Danh Sách Phương Án Trả Lời (Chọn 1 đáp án đúng):
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const opts = question.options || [];
-                                const newOpt: SingleChoiceOption = {
-                                  id: `opt_${Date.now()}_${opts.length + 1}`,
-                                  text: `Phương án ${String.fromCharCode(65 + opts.length)}`,
-                                };
-                                updateQuestion(qIdx, { options: [...opts, newOpt] });
-                              }}
-                              className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Thêm phương án</span>
-                            </button>
-                          </div>
-
-                          <div className="space-y-2.5">
-                            {(question.options || []).map((opt, oIdx) => {
-                              const isCorrect = question.correctOptionId === opt.id;
-                              const charLabel = String.fromCharCode(65 + oIdx);
-
-                              return (
-                                <div
-                                  key={opt.id}
-                                  className={`p-3.5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center gap-3 ${
-                                    isCorrect
-                                      ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-400'
-                                      : 'bg-white border-slate-200 hover:border-slate-300'
-                                  }`}
-                                >
-                                  {/* Radio button chọn đáp án đúng */}
-                                  <label className="flex items-center gap-2 cursor-pointer shrink-0">
-                                    <input
-                                      type="radio"
-                                      name={`correct_${question.id}`}
-                                      checked={isCorrect}
-                                      onChange={() => updateQuestion(qIdx, { correctOptionId: opt.id })}
-                                      className="w-4 h-4 text-emerald-600 focus:ring-emerald-500"
-                                    />
-                                    <span
-                                      className={`w-7 h-7 rounded-xl font-bold text-xs flex items-center justify-center ${
-                                        isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'
-                                      }`}
-                                    >
-                                      {charLabel}
-                                    </span>
-                                    {isCorrect && (
-                                      <span className="text-xs font-bold text-emerald-700 sm:hidden">
-                                        (Đáp án đúng)
-                                      </span>
-                                    )}
-                                  </label>
-
-                                  {/* Text phương án (hỗ trợ xuống dòng bằng Enter) */}
-                                  <textarea
-                                    rows={1}
-                                    value={opt.text}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      const updatedOpts = (question.options || []).map((item, idx) =>
-                                        idx === oIdx ? { ...item, text: val } : item
-                                      );
-                                      updateQuestion(qIdx, { options: updatedOpts });
-                                    }}
-                                    placeholder={`Nội dung phương án ${charLabel}...`}
-                                    className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-indigo-500 resize-y min-h-[38px] leading-relaxed"
-                                  />
-
-                                  {/* Upload ảnh bổ trợ cho phương án */}
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <label
-                                      className="px-2.5 py-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl border border-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                                      title="Thêm hình ảnh cho phương án này"
-                                    >
-                                      <ImageIcon className="w-3.5 h-3.5" />
-                                      <span>{opt.imageUrl ? 'Đổi ảnh' : 'Thêm ảnh'}</span>
-                                      <input
-                                        type="file"
-                                        accept="image/*"
-                                        className="hidden"
-                                        onChange={(e) => {
-                                          const file = e.target.files?.[0];
-                                          if (file) {
-                                            handleFileUpload(file, (url) => {
-                                              const updatedOpts = (question.options || []).map((item, idx) =>
-                                                idx === oIdx ? { ...item, imageUrl: url } : item
-                                              );
-                                              updateQuestion(qIdx, { options: updatedOpts });
-                                            }, 'options');
-                                          }
-                                        }}
-                                      />
-                                    </label>
-
-                                    {opt.imageUrl && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const updatedOpts = (question.options || []).map((item, idx) => {
-                                            if (idx !== oIdx) return item;
-                                            const { imageUrl: _removed, ...rest } = item;
-                                            return rest;
-                                          });
-                                          updateQuestion(qIdx, { options: updatedOpts });
-                                        }}
-                                        className="text-xs text-red-500 hover:text-red-700"
-                                      >
-                                        Xóa ảnh
-                                      </button>
-                                    )}
-
-                                    {(question.options || []).length > 2 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const updatedOpts = (question.options || []).filter((_, i) => i !== oIdx);
-                                          updateQuestion(qIdx, {
-                                            options: updatedOpts,
-                                            correctOptionId: isCorrect ? updatedOpts[0]?.id : question.correctOptionId,
-                                          });
-                                        }}
-                                        className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg cursor-pointer"
-                                        title="Xóa phương án"
-                                      >
-                                        <Trash2 className="w-4 h-4" />
-                                      </button>
-                                    )}
-                                  </div>
-
-                                  {/* Hiển thị ảnh phương án nếu có */}
-                                  {opt.imageUrl && (
-                                    <img
-                                      src={opt.imageUrl}
-                                      alt="Ảnh đáp án"
-                                      className="h-10 w-14 rounded-lg object-cover border border-slate-200 ml-2"
-                                    />
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* ================= DẠNG 2: CHỌN NHIỀU ĐÁP ÁN ================= */}
-                      {question.type === 'multiple_choice' && (
-                        <div className="space-y-3">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div>
-                              <label className="text-xs font-bold text-slate-800">
-                                Danh Sách Phương Án Trả Lời (Chọn nhiều đáp án đúng):
-                              </label>
-                              <p className="text-[11px] text-indigo-700 font-semibold">
-                                💡 Đã chọn {question.correctOptionIds?.length || 0} đáp án đúng. Số lượng đáp án học sinh chọn khi thi sẽ bằng đúng số đáp án này.
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const opts = question.options || [];
-                                const newOpt: SingleChoiceOption = {
-                                  id: `opt_${Date.now()}_${opts.length + 1}`,
-                                  text: `Phương án ${String.fromCharCode(65 + opts.length)}`,
-                                };
-                                updateQuestion(qIdx, { options: [...opts, newOpt] });
-                              }}
-                              className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Thêm phương án</span>
-                            </button>
-                          </div>
-
-                          <div className="space-y-2.5">
-                            {(question.options || []).map((opt, oIdx) => {
-                              const correctIds = question.correctOptionIds || [];
-                              const isCorrect = correctIds.includes(opt.id);
-                              const charLabel = String.fromCharCode(65 + oIdx);
-
-                              return (
-                                <div
-                                  key={opt.id}
-                                  className={`p-3.5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center gap-3 ${
-                                    isCorrect
-                                      ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-400'
-                                      : 'bg-white border-slate-200 hover:border-slate-300'
-                                  }`}
-                                >
-                                  {/* Checkbox chọn đáp án đúng */}
-                                  <label className="flex items-center gap-2 cursor-pointer shrink-0">
-                                    <input
-                                      type="checkbox"
-                                      checked={isCorrect}
-                                      onChange={(e) => {
-                                        if (e.target.checked) {
-                                          updateQuestion(qIdx, { correctOptionIds: [...correctIds, opt.id] });
-                                        } else {
-                                          updateQuestion(qIdx, { correctOptionIds: correctIds.filter((id) => id !== opt.id) });
-                                        }
-                                      }}
-                                      className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500"
-                                    />
-                                    <span
-                                      className={`w-7 h-7 rounded-xl font-bold text-xs flex items-center justify-center ${
-                                        isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-700'
-                                      }`}
-                                    >
-                                      {charLabel}
-                                    </span>
-                                  </label>
-
-                                  {/* Text phương án (hỗ trợ xuống dòng bằng Enter) */}
-                                  <textarea
-                                    rows={1}
-                                    value={opt.text}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      const updatedOpts = (question.options || []).map((item, idx) =>
-                                        idx === oIdx ? { ...item, text: val } : item
-                                      );
-                                      updateQuestion(qIdx, { options: updatedOpts });
-                                    }}
-                                    placeholder={`Nội dung phương án ${charLabel}...`}
-                                    className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:ring-2 focus:ring-indigo-500 resize-y min-h-[38px] leading-relaxed"
-                                  />
-
-                                  {/* Ảnh phương án */}
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <label
-                                      className="px-2.5 py-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl border border-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                                      title="Thêm hình ảnh cho phương án này"
-                                    >
-                                      <ImageIcon className="w-3.5 h-3.5" />
-                                      <span>{opt.imageUrl ? 'Đổi ảnh' : 'Thêm ảnh'}</span>
-                                      <input
-                                        type="file"
-                                        accept="image/*"
-                                        className="hidden"
-                                        onChange={(e) => {
-                                          const file = e.target.files?.[0];
-                                          if (file) {
-                                            handleFileUpload(file, (url) => {
-                                              const updatedOpts = (question.options || []).map((item, idx) =>
-                                                idx === oIdx ? { ...item, imageUrl: url } : item
-                                              );
-                                              updateQuestion(qIdx, { options: updatedOpts });
-                                            }, 'options');
-                                          }
-                                        }}
-                                      />
-                                    </label>
-
-                                    {opt.imageUrl && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const updatedOpts = (question.options || []).map((item, idx) => {
-                                            if (idx !== oIdx) return item;
-                                            const { imageUrl: _removed, ...rest } = item;
-                                            return rest;
-                                          });
-                                          updateQuestion(qIdx, { options: updatedOpts });
-                                        }}
-                                        className="text-xs text-red-500 hover:text-red-700"
-                                      >
-                                        Xóa ảnh
-                                      </button>
-                                    )}
-
-                                    {(question.options || []).length > 2 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const updatedOpts = (question.options || []).filter((_, i) => i !== oIdx);
-                                          updateQuestion(qIdx, {
-                                            options: updatedOpts,
-                                            correctOptionIds: correctIds.filter((id) => id !== opt.id),
-                                          });
-                                        }}
-                                        className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg cursor-pointer"
-                                        title="Xóa phương án"
-                                      >
-                                        <Trash2 className="w-4 h-4" />
-                                      </button>
-                                    )}
-                                  </div>
-
-                                  {opt.imageUrl && (
-                                    <img
-                                      src={opt.imageUrl}
-                                      alt="Ảnh đáp án"
-                                      className="h-10 w-14 rounded-lg object-cover border border-slate-200 ml-2"
-                                    />
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* ================= DẠNG 3: GHÉP ĐÔI (MATCHING) - HỖ TRỢ ẢNH CỘT TRÁI ================= */}
-                      {question.type === 'matching' && (
-                        <div className="space-y-3">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div>
-                              <label className="text-xs font-bold text-slate-800">
-                                Cấu Hình Các Cặp Thẻ Ghép Đôi:
-                              </label>
-                              <p className="text-[11px] text-amber-700 font-semibold">
-                                💡 Cột bên trái có thể bao gồm cả Text và Hình ảnh minh họa tải lên từ máy tính!
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const pairs = question.matchingPairs || [];
-                                const newPair: MatchingPair = {
-                                  id: `pair_${Date.now()}_${pairs.length + 1}`,
-                                  leftText: `Mục ${pairs.length + 1}`,
-                                  rightText: `Định nghĩa ${pairs.length + 1}`,
-                                };
-                                updateQuestion(qIdx, { matchingPairs: [...pairs, newPair], shuffledRightPairs: [] });
-                              }}
-                              className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Thêm cặp ghép đôi</span>
-                            </button>
-                          </div>
-
-                          <div className="space-y-3">
-                            {(question.matchingPairs || []).map((pair, pIdx) => (
-                              <div
-                                key={pair.id}
-                                className="p-4 bg-slate-50/70 rounded-2xl border border-slate-200/90 grid grid-cols-1 md:grid-cols-2 gap-4 items-start relative group shadow-xs"
-                              >
-                                {/* CỘT TRÁI (A) - HỖ TRỢ CẢ VĂN BẢN VÀ HÌNH ẢNH */}
-                                <div className="space-y-2">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
-                                      <span className="w-5 h-5 rounded-full bg-slate-700 text-white flex items-center justify-center text-[10px] font-bold">
-                                        {pIdx + 1}
-                                      </span>
-                                      <span>Cột Bên Trái (Thẻ Khái Niệm / Hình Ảnh):</span>
-                                    </span>
-
-                                    {/* Upload ảnh cho cột trái */}
-                                    <label className="px-2.5 py-1 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-xl border border-indigo-200 flex items-center gap-1 cursor-pointer transition-colors">
-                                      <ImageIcon className="w-3.5 h-3.5" />
-                                      <span>{pair.leftImageUrl ? 'Đổi ảnh trái' : 'Thêm ảnh trái'}</span>
-                                      <input
-                                        type="file"
-                                        accept="image/*"
-                                        className="hidden"
-                                        onChange={(e) => {
-                                          const file = e.target.files?.[0];
-                                          if (file) {
-                                            handleFileUpload(file, (url) => {
-                                              const updated = (question.matchingPairs || []).map((item, idx) =>
-                                                idx === pIdx ? { ...item, leftImageUrl: url } : item
-                                              );
-                                              updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
-                                            }, 'matching');
-                                          }
-                                        }}
-                                      />
-                                    </label>
-                                  </div>
-
-                                  {/* Text cột trái */}
-                                  <textarea
-                                    rows={2}
-                                    value={pair.leftText}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      const updated = (question.matchingPairs || []).map((item, idx) =>
-                                        idx === pIdx ? { ...item, leftText: val } : item
-                                      );
-                                      updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
-                                    }}
-                                    placeholder="Nội dung chữ vế trái (ví dụ: CPU, DNS...)..."
-                                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white resize-y leading-relaxed"
-                                  />
-
-                                  {/* Preview ảnh cột trái nếu có */}
-                                  {pair.leftImageUrl && (
-                                    <div className="flex items-center gap-2 p-2 bg-white rounded-xl border border-indigo-100">
-                                      <img
-                                        src={pair.leftImageUrl}
-                                        alt={`Ảnh thẻ ${pIdx + 1}`}
-                                        className="h-16 w-24 object-cover rounded-lg border border-slate-200"
-                                      />
-                                      <div className="flex-1 text-[11px] text-slate-500">
-                                        <p className="font-semibold text-slate-700">Đã đính kèm ảnh cho thẻ trái</p>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const updated = (question.matchingPairs || []).map((item, idx) => {
-                                              if (idx !== pIdx) return item;
-                                              const { leftImageUrl: _removed, ...rest } = item;
-                                              return rest;
-                                            });
-                                            updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
-                                          }}
-                                          className="text-red-500 hover:text-red-700 font-bold mt-1 cursor-pointer"
-                                        >
-                                          Xóa ảnh này
-                                        </button>
-                                      </div>
-                                    </div>
-                                  )}
-                                </div>
-
-                                {/* CỘT PHẢI (B) - ĐỊNH NGHĨA / KHỚP TƯƠNG ỨNG */}
-                                <div className="space-y-2">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-[11px] font-bold text-indigo-700">
-                                      Khớp Với Vế Phải Tương Ứng:
-                                    </span>
-                                    {(question.matchingPairs || []).length > 2 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const updated = (question.matchingPairs || []).filter((_, i) => i !== pIdx);
-                                          updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
-                                        }}
-                                        className="text-slate-400 hover:text-red-600 p-1 cursor-pointer"
-                                        title="Xóa cặp ghép này"
-                                      >
-                                        <Trash2 className="w-4 h-4" />
-                                      </button>
-                                    )}
-                                  </div>
-
-                                  <textarea
-                                    rows={2}
-                                    value={pair.rightText}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      const updated = (question.matchingPairs || []).map((item, idx) =>
-                                        idx === pIdx ? { ...item, rightText: val } : item
-                                      );
-                                      updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
-                                    }}
-                                    placeholder="Nội dung định nghĩa / giải nghĩa vế phải..."
-                                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white resize-y leading-relaxed"
-                                  />
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* ================= DẠNG 4: SẮP XẾP THỨ TỰ (ORDERING) ================= */}
-                      {question.type === 'ordering' && (
-                        <div className="space-y-3">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div>
-                              <label className="text-xs font-bold text-slate-800">
-                                Thứ Tự Đúng Chuẩn Của Quy Trình:
-                              </label>
-                              <p className="text-[11px] text-slate-500">
-                                Giáo viên nhập theo trình tự 1, 2, 3... Hệ thống sẽ tự xáo trộn khi học sinh thi để kéo thả sắp xếp lại.
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const items = question.orderingItems || [];
-                                const newItem: OrderingItem = {
-                                  id: `ord_${Date.now()}_${items.length + 1}`,
-                                  text: `Bước ${items.length + 1}`,
-                                };
-                                updateQuestion(qIdx, { orderingItems: [...items, newItem] });
-                              }}
-                              className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Thêm bước quy trình</span>
-                            </button>
-                          </div>
-
-                          <div className="space-y-2">
-                            {(question.orderingItems || []).map((item, idx) => (
-                              <div
-                                key={item.id}
-                                className="p-3 bg-white rounded-2xl border border-slate-200 flex items-center gap-3 shadow-xs"
-                              >
-                                <span className="w-7 h-7 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 flex items-center justify-center font-bold text-xs font-mono shrink-0">
-                                  {idx + 1}
-                                </span>
-                                <textarea
-                                  rows={1}
-                                  value={item.text}
-                                  onChange={(e) => {
-                                    const nextVal = e.target.value;
-                                    const updated = (question.orderingItems || []).map((it, i) =>
-                                      i === idx ? { ...it, text: nextVal } : it
-                                    );
-                                    updateQuestion(qIdx, { orderingItems: updated });
-                                  }}
-                                  placeholder={`Nội dung bước ${idx + 1}...`}
-                                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold resize-y min-h-[38px] leading-relaxed"
-                                />
-                                {(question.orderingItems || []).length > 2 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const updated = (question.orderingItems || []).filter((_, i) => i !== idx);
-                                      updateQuestion(qIdx, { orderingItems: updated });
-                                    }}
-                                    className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg cursor-pointer"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* ================= DẠNG 5: ĐÚNG / SAI (TRUE / FALSE) ================= */}
-                      {question.type === 'true_false' && (
-                        <div className="space-y-3">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 bg-indigo-50/70 border border-indigo-200 rounded-2xl text-xs">
-                            <div className="font-bold text-indigo-950">
-                              Tùy Biến Tiêu Đề Hai Cột:
-                            </div>
-                            <div className="flex items-center gap-3">
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-slate-600 font-semibold">Cột 1:</span>
-                                <input
-                                  type="text"
-                                  value={question.trueLabel || 'Đúng'}
-                                  onChange={(e) => updateQuestion(qIdx, { trueLabel: e.target.value })}
-                                  placeholder="Đúng / Có / Nên"
-                                  className="w-24 px-2.5 py-1 rounded-xl border border-slate-300 bg-white font-bold text-xs"
-                                />
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-slate-600 font-semibold">Cột 2:</span>
-                                <input
-                                  type="text"
-                                  value={question.falseLabel || 'Sai'}
-                                  onChange={(e) => updateQuestion(qIdx, { falseLabel: e.target.value })}
-                                  placeholder="Sai / Không / Không nên"
-                                  className="w-24 px-2.5 py-1 rounded-xl border border-slate-300 bg-white font-bold text-xs"
-                                />
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center justify-between">
-                            <label className="text-xs font-bold text-slate-800">
-                              Danh Sách Câu Khẳng Định & Đáp Án Chuẩn:
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const statements = question.tfStatements || [];
-                                const newSt: TrueFalseStatement = {
-                                  id: `tf_${Date.now()}_${statements.length + 1}`,
-                                  statement: `Nhận định số ${statements.length + 1}`,
-                                  isTrue: true,
-                                };
-                                updateQuestion(qIdx, { tfStatements: [...statements, newSt] });
-                              }}
-                              className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Thêm nhận định</span>
-                            </button>
-                          </div>
-
-                          <div className="space-y-2.5">
-                            {(question.tfStatements || []).map((st, idx) => (
-                              <div
-                                key={st.id}
-                                className="p-3 bg-white rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs"
-                              >
-                                <textarea
-                                  rows={1}
-                                  value={st.statement}
-                                  onChange={(e) => {
-                                    const nextVal = e.target.value;
-                                    const updated = (question.tfStatements || []).map((s, i) =>
-                                      i === idx ? { ...s, statement: nextVal } : s
-                                    );
-                                    updateQuestion(qIdx, { tfStatements: updated });
-                                  }}
-                                  placeholder={`Nội dung nhận định ${idx + 1}...`}
-                                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 font-semibold resize-y min-h-[38px] leading-relaxed"
-                                />
-
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const updated = (question.tfStatements || []).map((s, i) =>
-                                        i === idx ? { ...s, isTrue: true } : s
-                                      );
-                                      updateQuestion(qIdx, { tfStatements: updated });
-                                    }}
-                                    className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer transition-all ${
-                                      st.isTrue
-                                        ? 'bg-emerald-600 text-white shadow-xs'
-                                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                                    }`}
-                                  >
-                                    ✓ {question.trueLabel || 'Đúng'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const updated = (question.tfStatements || []).map((s, i) =>
-                                        i === idx ? { ...s, isTrue: false } : s
-                                      );
-                                      updateQuestion(qIdx, { tfStatements: updated });
-                                    }}
-                                    className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer transition-all ${
-                                      !st.isTrue
-                                        ? 'bg-red-600 text-white shadow-xs'
-                                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                                    }`}
-                                  >
-                                    ✕ {question.falseLabel || 'Sai'}
-                                  </button>
-
-                                  {(question.tfStatements || []).length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const updated = (question.tfStatements || []).filter((_, i) => i !== idx);
-                                        updateQuestion(qIdx, { tfStatements: updated });
-                                      }}
-                                      className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg cursor-pointer"
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* ================= DẠNG 6: CHỌN TRÊN HÌNH ẢNH (HOTSPOT) ================= */}
-                      {question.type === 'hotspot' && (
-                        <div className="space-y-4">
-                          <div className="p-4 bg-purple-50/70 border border-purple-200 rounded-2xl space-y-3 text-xs">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                              <span className="font-bold text-purple-950">
-                                Hình Ảnh Khảo Thí Hotspot:
-                              </span>
-                              <div className="flex items-center gap-2">
-                                <label className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold flex items-center gap-1.5 cursor-pointer shadow-xs">
-                                  <Upload className="w-3.5 h-3.5" />
-                                  <span>Tải Ảnh Từ Máy Tính</span>
-                                  <input
-                                    type="file"
-                                    accept="image/*"
-                                    className="hidden"
-                                    onChange={(e) => {
-                                      const file = e.target.files?.[0];
-                                      if (file) {
-                                        handleFileUpload(file, (url) => updateQuestion(qIdx, { hotspotImageUrl: url }), 'hotspots');
-                                      }
-                                    }}
-                                  />
-                                </label>
-                                <input
-                                  type="text"
-                                  placeholder="Hoặc dán URL ảnh..."
-                                  value={question.hotspotImageUrl || ''}
-                                  onChange={(e) => updateQuestion(qIdx, { hotspotImageUrl: e.target.value })}
-                                  className="px-3 py-1.5 rounded-xl border border-purple-300 bg-white text-xs w-48"
-                                />
-                              </div>
-                            </div>
-                            <p className="text-[11px] text-purple-800 leading-relaxed">
-                              Nhấn giữ và kéo chuột trên ảnh bên dưới để vẽ các <strong>vùng đúng hình chữ nhật</strong>. Có thể vẽ nhiều vùng đúng. Khi học sinh thi, số điểm học sinh chọn đúng số điểm bằng số vùng vẽ này.
-                            </p>
-                          </div>
-
-                          <div className="p-3 bg-white rounded-2xl border border-slate-200 shadow-sm">
-                            <HotspotCanvas
-                              imageUrl={
-                                question.hotspotImageUrl ||
-                                'https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1200&q=80'
-                              }
-                              questionTitle={question.title}
-                              questionLabel={`Câu hỏi ${qIdx + 1}`}
-                              isEditor={true}
-                              regions={question.hotspotRegions || []}
-                              onRegionsChange={(regions) => updateQuestion(qIdx, { hotspotRegions: regions })}
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      {/* ================= DẠNG 7: ĐIỀN VÀO CHỖ TRỐNG (FILL BLANK DROPDOWN) ================= */}
-                      {question.type === 'fill_blank' && (
-                        <div className="space-y-4">
-                          <div>
-                            <label className="block text-xs font-bold text-slate-800 mb-1">
-                              Đoạn Văn Chứa Ký Hiệu Chỗ Trống (Ví dụ: [b1], [b2]):
-                            </label>
-                            <textarea
-                              rows={3}
-                              value={question.fillBlankTemplate || ''}
-                              onChange={(e) => updateQuestion(qIdx, { fillBlankTemplate: e.target.value })}
-                              placeholder="Ví dụ: Trong mô hình TCP/IP, cổng 80 được sử dụng cho giao thức [b1], còn cổng 443 dùng cho giao thức [b2]..."
-                              className="w-full p-3 rounded-2xl border border-slate-300 text-xs font-mono font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50 focus:bg-white resize-y leading-relaxed"
-                            />
-                          </div>
-
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between">
-                              <label className="text-xs font-bold text-slate-800">
-                                Cấu Hình Các Lựa Chọn Dropdown Cho Từng Vị Trí:
-                              </label>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const items = question.fillBlankItems || [];
-                                  const code = `[b${items.length + 1}]`;
-                                  const newItem: FillBlankItem = {
-                                    id: `fb_${Date.now()}_${items.length + 1}`,
-                                    placeholderCode: code,
-                                    options: ['Lựa chọn 1', 'Lựa chọn 2', 'Lựa chọn 3'],
-                                    correctAnswer: 'Lựa chọn 1',
-                                  };
-                                  updateQuestion(qIdx, { fillBlankItems: [...items, newItem] });
-                                }}
-                                className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Thêm vị trí chỗ trống</span>
-                              </button>
-                            </div>
-
-                            <div className="space-y-3">
-                              {(question.fillBlankItems || []).map((b, bIdx) => (
-                                <div
-                                  key={b.id}
-                                  className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5 text-xs"
-                                >
-                                  <div className="flex items-center justify-between">
-                                    <div className="flex items-center gap-2">
-                                      <span className="font-mono font-bold px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                        {b.placeholderCode}
-                                      </span>
-                                      <span className="font-semibold text-slate-700">
-                                        Các phương án trong menu sổ xuống (cách nhau bởi dấu phẩy):
-                                      </span>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const updated = (question.fillBlankItems || []).filter((_, i) => i !== bIdx);
-                                        updateQuestion(qIdx, { fillBlankItems: updated });
-                                      }}
-                                      className="text-slate-400 hover:text-red-600 p-1 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  </div>
-
-                                  <input
-                                    type="text"
-                                    value={b.options.join(', ')}
-                                    onChange={(e) => {
-                                      const opts = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
-                                      const updated = (question.fillBlankItems || []).map((item, idx) => {
-                                        if (idx !== bIdx) return item;
-                                        const nextCorrect =
-                                          !opts.includes(item.correctAnswer) && opts.length > 0
-                                            ? opts[0]
-                                            : item.correctAnswer;
-                                        return { ...item, options: opts, correctAnswer: nextCorrect };
-                                      });
-                                      updateQuestion(qIdx, { fillBlankItems: updated });
-                                    }}
-                                    placeholder="Nhập các lựa chọn cách nhau bởi dấu phẩy: HTTP, FTP, HTTPS..."
-                                    className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
-                                  />
-
-                                  <div className="flex items-center gap-2 pt-1">
-                                    <span className="font-bold text-emerald-700">Đáp Án Đúng Chuẩn:</span>
-                                    <select
-                                      value={b.correctAnswer}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        const updated = (question.fillBlankItems || []).map((item, idx) =>
-                                          idx === bIdx ? { ...item, correctAnswer: val } : item
-                                        );
-                                        updateQuestion(qIdx, { fillBlankItems: updated });
-                                      }}
-                                      className="px-3 py-1.5 rounded-xl border border-emerald-300 bg-white text-xs font-bold text-emerald-900"
-                                    >
-                                      {b.options.map((opt, oIdx) => (
-                                        <option key={oIdx} value={opt}>
-                                          {opt}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* SECTION 4: LỜI GIẢI THÍCH CHI TIẾT */}
-                    <div className="space-y-1.5 pt-4 border-t border-slate-100">
-                      <label className="block text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                        <HelpCircle className="w-3.5 h-3.5 text-indigo-600" />
-                        <span>Lời Giải Thích Đáp Án (Học sinh sẽ xem được sau khi nộp bài):</span>
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={question.explanation || ''}
-                        onChange={(e) => updateQuestion(qIdx, { explanation: e.target.value })}
-                        placeholder="Nhập giải thích vì sao đáp án này là đúng..."
-                        className="w-full p-3 rounded-2xl border border-slate-300 text-xs text-slate-700 font-medium focus:ring-2 focus:ring-indigo-500 bg-slate-50/60 focus:bg-white transition-all resize-y leading-relaxed"
-                      />
-                    </div>
+              {questions.length > EDITOR_QUESTIONS_PER_PAGE && (
+                <div className="px-4 py-3 bg-white rounded-2xl border border-indigo-200/80 shadow-xs flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-slate-700 font-semibold">
+                    <span className="px-2.5 py-1 rounded-xl bg-indigo-50 text-indigo-800 font-mono font-bold border border-indigo-200">
+                      Trang {safePage} / {totalPages}
+                    </span>
+                    <span>
+                      Đang hiển thị câu <strong>{pageStartIndex + 1}</strong> – <strong>{pageEndIndex}</strong> /{' '}
+                      <strong>{questions.length}</strong> câu
+                    </span>
                   </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={safePage}
+                      onChange={(e) => setCurrentPage(Number(e.target.value))}
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 font-bold text-xs text-slate-700 cursor-pointer"
+                    >
+                      {Array.from({ length: totalPages }, (_, i) => {
+                        const p = i + 1;
+                        const s = i * EDITOR_QUESTIONS_PER_PAGE + 1;
+                        const end = Math.min(questions.length, p * EDITOR_QUESTIONS_PER_PAGE);
+                        return (
+                          <option key={p} value={p}>
+                            Trang {p} (Câu {s}–{end})
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Trước</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Sau</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {paginatedQuestions.map((question, localIdx) => {
+                const qIdx = pageStartIndex + localIdx;
+                return (
+                  <EditorQuestionCard
+                    key={question.id}
+                    question={question}
+                    qIdx={qIdx}
+                    totalQuestions={questions.length}
+                    formattedPointsPerQuestion={formattedPointsPerQuestion}
+                    updateQuestion={updateQuestion}
+                    onMoveQuestion={handleMoveQuestion}
+                    onDuplicateQuestion={handleDuplicateQuestion}
+                    onDeleteQuestion={handleDeleteQuestion}
+                    onFileUpload={handleFileUpload}
+                    onVideoUpload={handleVideoUpload}
+                  />
                 );
               })}
+
+              {questions.length > EDITOR_QUESTIONS_PER_PAGE && (
+                <div className="px-4 py-3 bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-600 font-semibold">
+                    Trang <strong>{safePage}</strong> / {totalPages} • Câu <strong>{pageStartIndex + 1}</strong>–
+                    <strong>{pageEndIndex}</strong> / {questions.length} câu
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Trang Trước</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      className="px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-40 font-bold text-indigo-700 flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Trang Sau</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* ================= BOTTOM BAR: THÊM NHANH 7 DẠNG CÂU HỎI ================= */}
@@ -2619,35 +2805,14 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
               </p>
             </div>
 
-            {/* Question Buttons Grid */}
+            {/* Question Buttons Grid (deferred + memoized for 500-question editing speed) */}
             <div className="grid grid-cols-4 gap-2 max-h-[calc(100vh-320px)] overflow-y-auto pr-1">
-              {questions.map((q, idx) => {
-                const hasTitle = !!q.title.trim();
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => scrollToQuestion(idx)}
-                    className={`h-11 rounded-2xl border text-xs font-mono font-bold flex flex-col items-center justify-center transition-all cursor-pointer hover:scale-105 active:scale-95 ${
-                      hasTitle
-                        ? 'bg-slate-50 border-slate-300 text-slate-800 hover:border-indigo-500 hover:bg-indigo-50 hover:text-indigo-700'
-                        : 'bg-amber-50 border-amber-300 text-amber-800'
-                    }`}
-                    title={`Câu ${idx + 1}: ${questionTypeLabels[q.type].name}`}
-                  >
-                    <span>{idx + 1}</span>
-                    <span className="text-[9px] text-slate-400 font-sans">
-                      {q.type === 'single_choice' && '1ĐA'}
-                      {q.type === 'multiple_choice' && 'NĐA'}
-                      {q.type === 'matching' && 'G.Đôi'}
-                      {q.type === 'ordering' && 'S.Xếp'}
-                      {q.type === 'true_false' && 'Đ/S'}
-                      {q.type === 'hotspot' && 'H.Spot'}
-                      {q.type === 'fill_blank' && 'Điền'}
-                    </span>
-                  </button>
-                );
-              })}
+              <EditorQuickJumpGrid
+                questions={deferredQuestions}
+                pageStartIndex={pageStartIndex}
+                pageEndIndex={pageEndIndex}
+                onJump={scrollToQuestion}
+              />
             </div>
           </div>
 
