@@ -207,10 +207,19 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
   // Toggle settings header collapsible
   const [showSettings, setShowSettings] = useState<boolean>(!initialExam);
 
+  const cloneQuestions = (list?: ExamQuestion[] | null): ExamQuestion[] => {
+    if (!Array.isArray(list)) return [];
+    try {
+      return JSON.parse(JSON.stringify(list));
+    } catch {
+      return list.map((q) => ({ ...q }));
+    }
+  };
+
   // Questions List
   const [questions, setQuestions] = useState<ExamQuestion[]>(() => {
     if (initialExam?.questions && initialExam.questions.length > 0) {
-      return initialExam.questions;
+      return cloneQuestions(initialExam.questions);
     }
     return [];
   });
@@ -230,7 +239,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
           .then((fullExam) => {
             if (!isMounted) return;
             if (fullExam && Array.isArray(fullExam.questions) && fullExam.questions.length > 0) {
-              setQuestions(fullExam.questions);
+              setQuestions(cloneQuestions(fullExam.questions));
               if (fullExam.totalScore) setTotalScore(fullExam.totalScore);
               if (fullExam.passingScore) setPassingScore(fullExam.passingScore);
               if (fullExam.requiredPassCount) setRequiredPassCount(fullExam.requiredPassCount);
@@ -388,13 +397,11 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
     reader.readAsDataURL(file);
   };
 
-  // Update specific question
+  // Update specific question (immutable functional update)
   const updateQuestion = (index: number, fields: Partial<ExamQuestion>) => {
-    setQuestions((prev) => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], ...fields };
-      return updated;
-    });
+    setQuestions((prev) =>
+      prev.map((q, i) => (i === index ? { ...q, ...fields } : q))
+    );
   };
 
   // Add new question
@@ -848,7 +855,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                 getExamWithQuestions(initialExam.id, true)
                   .then((fullExam) => {
                     if (fullExam?.questions?.length) {
-                      setQuestions(fullExam.questions);
+                      setQuestions(cloneQuestions(fullExam.questions));
                     } else {
                       setQuestionsLoadError('Chưa tìm thấy câu hỏi cho đề thi này trên máy chủ.');
                     }
@@ -1704,8 +1711,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     rows={1}
                                     value={opt.text}
                                     onChange={(e) => {
-                                      const updatedOpts = [...(question.options || [])];
-                                      updatedOpts[oIdx].text = e.target.value;
+                                      const val = e.target.value;
+                                      const updatedOpts = (question.options || []).map((item, idx) =>
+                                        idx === oIdx ? { ...item, text: val } : item
+                                      );
                                       updateQuestion(qIdx, { options: updatedOpts });
                                     }}
                                     placeholder={`Nội dung phương án ${charLabel}...`}
@@ -1728,8 +1737,9 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                           const file = e.target.files?.[0];
                                           if (file) {
                                             handleFileUpload(file, (url) => {
-                                              const updatedOpts = [...(question.options || [])];
-                                              updatedOpts[oIdx].imageUrl = url;
+                                              const updatedOpts = (question.options || []).map((item, idx) =>
+                                                idx === oIdx ? { ...item, imageUrl: url } : item
+                                              );
                                               updateQuestion(qIdx, { options: updatedOpts });
                                             }, 'options');
                                           }
@@ -1741,8 +1751,11 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          const updatedOpts = [...(question.options || [])];
-                                          delete updatedOpts[oIdx].imageUrl;
+                                          const updatedOpts = (question.options || []).map((item, idx) => {
+                                            if (idx !== oIdx) return item;
+                                            const { imageUrl: _removed, ...rest } = item;
+                                            return rest;
+                                          });
                                           updateQuestion(qIdx, { options: updatedOpts });
                                         }}
                                         className="text-xs text-red-500 hover:text-red-700"
@@ -1856,8 +1869,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     rows={1}
                                     value={opt.text}
                                     onChange={(e) => {
-                                      const updatedOpts = [...(question.options || [])];
-                                      updatedOpts[oIdx].text = e.target.value;
+                                      const val = e.target.value;
+                                      const updatedOpts = (question.options || []).map((item, idx) =>
+                                        idx === oIdx ? { ...item, text: val } : item
+                                      );
                                       updateQuestion(qIdx, { options: updatedOpts });
                                     }}
                                     placeholder={`Nội dung phương án ${charLabel}...`}
@@ -1880,8 +1895,9 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                           const file = e.target.files?.[0];
                                           if (file) {
                                             handleFileUpload(file, (url) => {
-                                              const updatedOpts = [...(question.options || [])];
-                                              updatedOpts[oIdx].imageUrl = url;
+                                              const updatedOpts = (question.options || []).map((item, idx) =>
+                                                idx === oIdx ? { ...item, imageUrl: url } : item
+                                              );
                                               updateQuestion(qIdx, { options: updatedOpts });
                                             }, 'options');
                                           }
@@ -1893,8 +1909,11 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          const updatedOpts = [...(question.options || [])];
-                                          delete updatedOpts[oIdx].imageUrl;
+                                          const updatedOpts = (question.options || []).map((item, idx) => {
+                                            if (idx !== oIdx) return item;
+                                            const { imageUrl: _removed, ...rest } = item;
+                                            return rest;
+                                          });
                                           updateQuestion(qIdx, { options: updatedOpts });
                                         }}
                                         className="text-xs text-red-500 hover:text-red-700"
@@ -1956,7 +1975,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                   leftText: `Mục ${pairs.length + 1}`,
                                   rightText: `Định nghĩa ${pairs.length + 1}`,
                                 };
-                                updateQuestion(qIdx, { matchingPairs: [...pairs, newPair] });
+                                updateQuestion(qIdx, { matchingPairs: [...pairs, newPair], shuffledRightPairs: [] });
                               }}
                               className="text-xs text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
                             >
@@ -1993,9 +2012,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                           const file = e.target.files?.[0];
                                           if (file) {
                                             handleFileUpload(file, (url) => {
-                                              const updated = [...(question.matchingPairs || [])];
-                                              updated[pIdx].leftImageUrl = url;
-                                              updateQuestion(qIdx, { matchingPairs: updated });
+                                              const updated = (question.matchingPairs || []).map((item, idx) =>
+                                                idx === pIdx ? { ...item, leftImageUrl: url } : item
+                                              );
+                                              updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
                                             }, 'matching');
                                           }
                                         }}
@@ -2008,9 +2028,11 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     rows={2}
                                     value={pair.leftText}
                                     onChange={(e) => {
-                                      const updated = [...(question.matchingPairs || [])];
-                                      updated[pIdx].leftText = e.target.value;
-                                      updateQuestion(qIdx, { matchingPairs: updated });
+                                      const val = e.target.value;
+                                      const updated = (question.matchingPairs || []).map((item, idx) =>
+                                        idx === pIdx ? { ...item, leftText: val } : item
+                                      );
+                                      updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
                                     }}
                                     placeholder="Nội dung chữ vế trái (ví dụ: CPU, DNS...)..."
                                     className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white resize-y leading-relaxed"
@@ -2029,9 +2051,12 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            const updated = [...(question.matchingPairs || [])];
-                                            delete updated[pIdx].leftImageUrl;
-                                            updateQuestion(qIdx, { matchingPairs: updated });
+                                            const updated = (question.matchingPairs || []).map((item, idx) => {
+                                              if (idx !== pIdx) return item;
+                                              const { leftImageUrl: _removed, ...rest } = item;
+                                              return rest;
+                                            });
+                                            updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
                                           }}
                                           className="text-red-500 hover:text-red-700 font-bold mt-1 cursor-pointer"
                                         >
@@ -2053,7 +2078,7 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                         type="button"
                                         onClick={() => {
                                           const updated = (question.matchingPairs || []).filter((_, i) => i !== pIdx);
-                                          updateQuestion(qIdx, { matchingPairs: updated });
+                                          updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
                                         }}
                                         className="text-slate-400 hover:text-red-600 p-1 cursor-pointer"
                                         title="Xóa cặp ghép này"
@@ -2067,9 +2092,11 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     rows={2}
                                     value={pair.rightText}
                                     onChange={(e) => {
-                                      const updated = [...(question.matchingPairs || [])];
-                                      updated[pIdx].rightText = e.target.value;
-                                      updateQuestion(qIdx, { matchingPairs: updated });
+                                      const val = e.target.value;
+                                      const updated = (question.matchingPairs || []).map((item, idx) =>
+                                        idx === pIdx ? { ...item, rightText: val } : item
+                                      );
+                                      updateQuestion(qIdx, { matchingPairs: updated, shuffledRightPairs: [] });
                                     }}
                                     placeholder="Nội dung định nghĩa / giải nghĩa vế phải..."
                                     className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white resize-y leading-relaxed"
@@ -2123,8 +2150,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                   rows={1}
                                   value={item.text}
                                   onChange={(e) => {
-                                    const updated = [...(question.orderingItems || [])];
-                                    updated[idx].text = e.target.value;
+                                    const nextVal = e.target.value;
+                                    const updated = (question.orderingItems || []).map((it, i) =>
+                                      i === idx ? { ...it, text: nextVal } : it
+                                    );
                                     updateQuestion(qIdx, { orderingItems: updated });
                                   }}
                                   placeholder={`Nội dung bước ${idx + 1}...`}
@@ -2211,8 +2240,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                   rows={1}
                                   value={st.statement}
                                   onChange={(e) => {
-                                    const updated = [...(question.tfStatements || [])];
-                                    updated[idx].statement = e.target.value;
+                                    const nextVal = e.target.value;
+                                    const updated = (question.tfStatements || []).map((s, i) =>
+                                      i === idx ? { ...s, statement: nextVal } : s
+                                    );
                                     updateQuestion(qIdx, { tfStatements: updated });
                                   }}
                                   placeholder={`Nội dung nhận định ${idx + 1}...`}
@@ -2223,8 +2254,9 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      const updated = [...(question.tfStatements || [])];
-                                      updated[idx].isTrue = true;
+                                      const updated = (question.tfStatements || []).map((s, i) =>
+                                        i === idx ? { ...s, isTrue: true } : s
+                                      );
                                       updateQuestion(qIdx, { tfStatements: updated });
                                     }}
                                     className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer transition-all ${
@@ -2238,8 +2270,9 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      const updated = [...(question.tfStatements || [])];
-                                      updated[idx].isTrue = false;
+                                      const updated = (question.tfStatements || []).map((s, i) =>
+                                        i === idx ? { ...s, isTrue: false } : s
+                                      );
                                       updateQuestion(qIdx, { tfStatements: updated });
                                     }}
                                     className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer transition-all ${
@@ -2397,11 +2430,14 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     value={b.options.join(', ')}
                                     onChange={(e) => {
                                       const opts = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
-                                      const updated = [...(question.fillBlankItems || [])];
-                                      updated[bIdx].options = opts;
-                                      if (!opts.includes(updated[bIdx].correctAnswer) && opts.length > 0) {
-                                        updated[bIdx].correctAnswer = opts[0];
-                                      }
+                                      const updated = (question.fillBlankItems || []).map((item, idx) => {
+                                        if (idx !== bIdx) return item;
+                                        const nextCorrect =
+                                          !opts.includes(item.correctAnswer) && opts.length > 0
+                                            ? opts[0]
+                                            : item.correctAnswer;
+                                        return { ...item, options: opts, correctAnswer: nextCorrect };
+                                      });
                                       updateQuestion(qIdx, { fillBlankItems: updated });
                                     }}
                                     placeholder="Nhập các lựa chọn cách nhau bởi dấu phẩy: HTTP, FTP, HTTPS..."
@@ -2413,8 +2449,10 @@ export const ExamEditorModal: React.FC<ExamEditorModalProps> = ({
                                     <select
                                       value={b.correctAnswer}
                                       onChange={(e) => {
-                                        const updated = [...(question.fillBlankItems || [])];
-                                        updated[bIdx].correctAnswer = e.target.value;
+                                        const val = e.target.value;
+                                        const updated = (question.fillBlankItems || []).map((item, idx) =>
+                                          idx === bIdx ? { ...item, correctAnswer: val } : item
+                                        );
                                         updateQuestion(qIdx, { fillBlankItems: updated });
                                       }}
                                       className="px-3 py-1.5 rounded-xl border border-emerald-300 bg-white text-xs font-bold text-emerald-900"
