@@ -2123,9 +2123,9 @@ export async function invalidateExamCache(examId?: string, updatedExamData?: Exa
       } catch {}
     }
     try {
-      // Gửi tín hiệu xóa/cập nhật cache phía server qua /api/exam
-      if (typeof window !== 'undefined' && window.location?.origin) {
-        await fetch('/api/exam', {
+      // Chỉ gửi tín hiệu nhẹ (~100 bytes) bất đồng bộ để xóa cache server (không upload toàn bộ 500 câu)
+      if (!isDbActive() && typeof window !== 'undefined' && window.location?.origin) {
+        void fetch('/api/exam', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal:
@@ -2135,7 +2135,7 @@ export async function invalidateExamCache(examId?: string, updatedExamData?: Exa
           body: JSON.stringify({
             action: 'invalidate',
             examId,
-            examData: updatedExamData && updatedExamData.questions?.length ? updatedExamData : undefined,
+            updatedAt: updatedExamData?.updatedAt,
           }),
         }).catch(() => {});
       }
@@ -2156,10 +2156,23 @@ export async function invalidateExamCache(examId?: string, updatedExamData?: Exa
 }
 
 async function fetchRemoteExamVersion(examId: string): Promise<string> {
+  // Ưu tiên truy vấn trực tiếp Turso bằng Primary Key (1 Row Read, 0 Vercel CDN Request & 0 CPU)
+  if (isDbActive()) {
+    try {
+      const rows = await tursoQuery<{ id: string; updatedAt: string }>(
+        `SELECT id, updatedAt FROM ${EXAMS_TABLE} WHERE id = ? LIMIT 1`,
+        [examId]
+      );
+      if (Array.isArray(rows) && rows[0]?.updatedAt) {
+        return String(rows[0].updatedAt);
+      }
+    } catch {}
+  }
+
+  // Fallback qua /api/exam chỉ khi client không cấu hình Turso trực tiếp
   if (typeof window !== 'undefined' && window.location?.origin) {
     try {
       const res = await fetch(`/api/exam?mode=version&id=${encodeURIComponent(examId)}`, {
-        cache: 'no-store',
         signal:
           typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
             ? AbortSignal.timeout(4500)
@@ -2170,17 +2183,6 @@ async function fetchRemoteExamVersion(examId: string): Promise<string> {
         if (json?.success && json.updatedAt) {
           return String(json.updatedAt);
         }
-      }
-    } catch {}
-  }
-  if (isDbActive()) {
-    try {
-      const rows = await tursoQuery<{ id: string; updatedAt: string }>(
-        `SELECT id, updatedAt FROM ${EXAMS_TABLE} WHERE id = ? LIMIT 1`,
-        [examId]
-      );
-      if (Array.isArray(rows) && rows[0]?.updatedAt) {
-        return String(rows[0].updatedAt);
       }
     } catch {}
   }
@@ -2279,48 +2281,57 @@ export async function getExamWithQuestions(
     }
   }
 
-  // TẦNG 3: GỌI API SERVER /api/exam?id=... (SERVER-SIDE CACHE / SINGLE JOIN)
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    try {
-      const versionParam = latestKnownUpdatedAt ? `&v=${encodeURIComponent(latestKnownUpdatedAt)}` : '';
-      const shouldBypass = forceRefresh && !latestKnownUpdatedAt;
-      const url = `/api/exam?id=${encodeURIComponent(cleanId)}${versionParam}${shouldBypass ? '&refresh=1' : ''}`;
-      const res = await fetch(url, {
-        cache: 'no-store',
-        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(25000)
-          : undefined,
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.data) {
-          const apiExam = json.data as Exam;
-          if (
-            (!apiExam.questions || apiExam.questions.length === 0) &&
-            localMatch?.questions &&
-            localMatch.questions.length > 0
-          ) {
-            // Bảo vệ tuyệt đối: không để API trống ghi đè mất câu hỏi cục bộ
-          } else if (apiExam.questions && apiExam.questions.length > 0) {
-            await persistExamCache(cleanId, apiExam, now);
-            upsertLocalExam(apiExam);
-            notifyExams();
-            return apiExam;
+  // TẦNG 3: NẾU KHÔNG DÙNG TURSO TRỰC TIẾP -> GỌI API SERVER /api/exam?id=... (ĐÃ BẬT VERCEL EDGE CDN CACHE)
+  if (!isDbActive()) {
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      try {
+        const versionParam = latestKnownUpdatedAt ? `&v=${encodeURIComponent(latestKnownUpdatedAt)}` : '';
+        const shouldBypass = forceRefresh && !latestKnownUpdatedAt;
+        const url = `/api/exam?id=${encodeURIComponent(cleanId)}${versionParam}${shouldBypass ? '&refresh=1' : ''}`;
+        const res = await fetch(url, {
+          cache: shouldBypass ? 'no-store' : 'default',
+          signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(25000)
+            : undefined,
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.success && json.data) {
+            const apiExam = json.data as Exam;
+            if (
+              (!apiExam.questions || apiExam.questions.length === 0) &&
+              localMatch?.questions &&
+              localMatch.questions.length > 0
+            ) {
+              // Bảo vệ tuyệt đối: không để API trống ghi đè mất câu hỏi cục bộ
+            } else if (apiExam.questions && apiExam.questions.length > 0) {
+              await persistExamCache(cleanId, apiExam, now);
+              upsertLocalExam(apiExam);
+              notifyExams();
+              return apiExam;
+            }
           }
         }
-      }
-    } catch {
-      // Fallback sang truy vấn Turso trực tiếp
+      } catch {}
     }
-  }
-
-  if (!isDbActive()) {
     return localMatch || candidateCached || memCached?.exam || null;
   }
 
   try {
-    // 1. Tải bản ghi đề thi gốc
-    const examRows = await tursoQuery(`SELECT * FROM ${EXAMS_TABLE} WHERE id = ? LIMIT 1`, [cleanId]);
+    // TẦNG 3 (ƯU TIÊN): TRUY VẤN TURSO TRỰC TIẾP SONG SONG (0 VERCEL CDN REQUEST, 0 VERCEL CPU)
+    const [examRows, initialQRows] = await Promise.all([
+      tursoQuery(`SELECT * FROM ${EXAMS_TABLE} WHERE id = ? LIMIT 1`, [cleanId]),
+      tursoQuery(
+        `SELECT * FROM ${EXAM_QUESTIONS_TABLE} WHERE examId = ? ORDER BY orderIndex ASC`,
+        [cleanId]
+      ).catch(() =>
+        tursoQuery(
+          `SELECT * FROM ${EXAM_QUESTIONS_TABLE} WHERE exam_id = ? ORDER BY orderIndex ASC`,
+          [cleanId]
+        ).catch(() => [])
+      ),
+    ]);
+
     if (!Array.isArray(examRows) || examRows.length === 0) {
       return localMatch || candidateCached || memCached?.exam || null;
     }
@@ -2330,20 +2341,7 @@ export async function getExamWithQuestions(
 
     // 2. Luôn ưu tiên tải từ bảng exam_questions + question_bank theo examId + questionIds để có dữ liệu mới nhất
     {
-      let qRows: any[] = [];
-      try {
-        qRows = await tursoQuery(
-          `SELECT * FROM ${EXAM_QUESTIONS_TABLE} WHERE examId = ? ORDER BY orderIndex ASC`,
-          [cleanId]
-        );
-      } catch {
-        try {
-          qRows = await tursoQuery(
-            `SELECT * FROM ${EXAM_QUESTIONS_TABLE} WHERE exam_id = ? ORDER BY orderIndex ASC`,
-            [cleanId]
-          );
-        } catch {}
-      }
+      const qRows: any[] = Array.isArray(initialQRows) ? initialQRows : [];
 
       const byId = new Map<string, ExamQuestion>();
       const joinList: ExamQuestion[] = [];
@@ -2529,13 +2527,15 @@ let lastKnownExamUpdatedAt = localExams.reduce(
 );
 let examDeltaPollTimer: ReturnType<typeof setInterval> | null = null;
 let isCheckingExamUpdates = false;
+let lastExamDeltaCheckAt = 0;
+const EXAM_DELTA_COOLDOWN_MS = 3500;
 
 function getMaxExamUpdatedAt(examsList: Exam[]): string {
   return examsList.reduce((max, e) => (e.updatedAt && e.updatedAt > max ? e.updatedAt : max), '');
 }
 
 /**
- * Kiểm tra nhanh phiên bản 1 đề thi đang làm (dùng server RAM cache 4 giây hoặc 1 Row Read PK trên Turso).
+ * Kiểm tra nhanh phiên bản 1 đề thi đang làm (truy vấn trực tiếp Turso bằng PK -> 0 Vercel CDN Request).
  * Nếu có phiên bản mới, tải lại ngay đề thi & câu hỏi mới nhất.
  */
 export async function syncSingleExamVersion(
@@ -2543,7 +2543,7 @@ export async function syncSingleExamVersion(
   currentUpdatedAt?: string
 ): Promise<Exam | null> {
   const cleanId = String(examId || '').trim();
-  if (!cleanId || !isDbActive()) return null;
+  if (!cleanId) return null;
 
   try {
     const remoteUpdatedAt = await fetchRemoteExamVersion(cleanId);
@@ -2568,26 +2568,41 @@ export async function syncSingleExamVersion(
 }
 
 /**
- * Kiểm tra cập nhật đề thi siêu nhẹ (0 Row Read trên Turso khi không có đề thi nào bị sửa nhờ Index idx_exams_updatedAt).
- * Cập nhật tức thì danh sách đề thi cho học sinh dù đang ở màn hình chờ hay đang làm bài thi!
+ * Kiểm tra cập nhật đề thi siêu nhẹ:
+ * - Khi client kết nối Turso trực tiếp: đọc trực tiếp qua Index idx_exams_updatedAt (0 Row Read nếu không đổi, 0 Vercel CDN Request, 0 Fluid CPU).
+ * - Fallback qua /api/exam?mode=delta chỉ khi không cấu hình Turso trực tiếp ở client.
  */
-export async function checkForExamUpdates(): Promise<boolean> {
+export async function checkForExamUpdates(force = false): Promise<boolean> {
+  const now = Date.now();
   if (isCheckingExamUpdates) return false;
-  if (!isDbActive()) return false;
+  if (!force && now - lastExamDeltaCheckAt < EXAM_DELTA_COOLDOWN_MS) return false;
+
+  const directDb = isDbActive();
+  if (!directDb && (typeof window === 'undefined' || !window.location?.origin)) return false;
 
   isCheckingExamUpdates = true;
+  lastExamDeltaCheckAt = now;
   try {
     let updatedRows: Exam[] = [];
     let deletedIds: string[] = [];
 
-    // Ưu tiên kiểm tra qua API route (có server RAM cache gộp nhiều học sinh dùng chung)
-    let apiHandled = false;
-    if (typeof window !== 'undefined' && window.location?.origin) {
+    if (directDb) {
+      try {
+        const rows = lastKnownExamUpdatedAt
+          ? await tursoQuery(
+              `SELECT * FROM ${EXAMS_TABLE} WHERE updatedAt > ? ORDER BY updatedAt ASC`,
+              [lastKnownExamUpdatedAt]
+            )
+          : await tursoQuery(`SELECT * FROM ${EXAMS_TABLE} ORDER BY createdAt DESC`);
+        if (Array.isArray(rows)) {
+          updatedRows = rows.map(normalizeExam);
+        }
+      } catch {}
+    } else if (typeof window !== 'undefined' && window.location?.origin) {
       try {
         const res = await fetch(
           `/api/exam?mode=delta&since=${encodeURIComponent(lastKnownExamUpdatedAt)}`,
           {
-            cache: 'no-store',
             signal:
               typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
                 ? AbortSignal.timeout(5000)
@@ -2601,23 +2616,9 @@ export async function checkForExamUpdates(): Promise<boolean> {
             if (Array.isArray(json.deletedExamIds)) {
               deletedIds = json.deletedExamIds.map(String);
             }
-            apiHandled = true;
           }
         }
       } catch {}
-    }
-
-    // Fallback: Truy vấn trực tiếp Turso với điều kiện có B-Tree Index (WHERE updatedAt > ?) -> 0 Row Read nếu không có thay đổi
-    if (!apiHandled) {
-      const rows = lastKnownExamUpdatedAt
-        ? await tursoQuery(
-            `SELECT * FROM ${EXAMS_TABLE} WHERE updatedAt > ? ORDER BY updatedAt ASC`,
-            [lastKnownExamUpdatedAt]
-          )
-        : await tursoQuery(`SELECT * FROM ${EXAMS_TABLE} ORDER BY createdAt DESC`);
-      if (Array.isArray(rows)) {
-        updatedRows = rows.map(normalizeExam);
-      }
     }
 
     let hasChanges = false;
@@ -2628,6 +2629,7 @@ export async function checkForExamUpdates(): Promise<boolean> {
       localExams = localExams.filter((e) => !delSet.has(e.id));
       deletedIds.forEach((id) => {
         examMemoryCache.delete(id);
+        void deleteIdbCachedExam(id);
         try {
           localStorage.removeItem(`thientch_exam_cache_${id}`);
         } catch {}
@@ -2653,6 +2655,7 @@ export async function checkForExamUpdates(): Promise<boolean> {
           hasChanges = true;
           // Xóa cache cũ của đề thi này để lần nạp câu hỏi lấy đúng bản mới nhất
           examMemoryCache.delete(updatedMeta.id);
+          void deleteIdbCachedExam(updatedMeta.id);
           try {
             if (typeof localStorage !== 'undefined') {
               localStorage.removeItem(`thientch_exam_cache_${updatedMeta.id}`);
@@ -2691,13 +2694,13 @@ export function subscribeExams(onUpdate: (exams: Exam[]) => void) {
   examListeners.add(onUpdate);
   onUpdate([...localExams]);
 
-  // Kích hoạt vòng kiểm tra delta siêu nhẹ mỗi 3 giây khi tab đang mở (0 Row Read nếu không có đề thi nào sửa)
+  // Kiểm tra delta mỗi 5 giây khi tab đang mở (0 Row Read nếu không đổi, 0 Vercel CDN Request khi dùng Turso trực tiếp)
   if (typeof window !== 'undefined' && !examDeltaPollTimer) {
     examDeltaPollTimer = setInterval(() => {
       if (examListeners.size === 0) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       checkForExamUpdates().catch(() => {});
-    }, 3000);
+    }, 5000);
   }
 
   if (isDbActive()) {
@@ -2865,33 +2868,77 @@ export async function getStudentSubmissions(studentId: string): Promise<ExamSubm
 }
 
 let lastKnownSubmissionTime = '';
+let lastKnownSubmissionRowId = 0;
+let isCheckingSubmissions = false;
 
 /**
- * Kiểm tra xem có bài nộp mới hơn không (CHỈ ĐỌC ĐÚNG 1 ROW READ DUY NHẤT CÓ INDEX B-TREE)
- * Tuyệt đối không quét toàn bảng, bảo vệ quota Row Read Turso tối đa.
+ * Kiểm tra bài nộp mới bằng delta rowid (CHỈ ĐỌC ĐÚNG 1 ROW PK + CHỈ TẢI BÀI MỚI PHÁT SINH).
+ * Không bao giờ tải lại toàn bộ lịch sử bài nộp khi có học sinh mới nộp bài.
  */
 export async function checkForNewSubmissions(): Promise<boolean> {
+  if (isCheckingSubmissions) return false;
   const config = getEffectiveTursoConfig();
   if (!config.isConfigured && !isConfigured) return false;
 
+  isCheckingSubmissions = true;
   try {
-    const rows = await tursoQuery<{ id: string; submittedAt: string }>(
-      `SELECT id, submittedAt FROM ${SUBMISSIONS_TABLE} WHERE id NOT LIKE 'draft_%' ORDER BY submittedAt DESC LIMIT 1`
+    const rows = await tursoQuery<{ _rowid: number; id: string; submittedAt: string }>(
+      `SELECT rowid AS _rowid, id, submittedAt FROM ${SUBMISSIONS_TABLE} WHERE id NOT LIKE 'draft_%' ORDER BY rowid DESC LIMIT 1`
     );
     const latest = rows?.[0];
-    if (!latest?.submittedAt) return false;
+    if (!latest) return false;
 
-    if (!lastKnownSubmissionTime) {
-      lastKnownSubmissionTime = latest.submittedAt;
+    const latestRowId = Number(latest._rowid || 0);
+    const latestSubmittedAt = String(latest.submittedAt || '');
+
+    if (lastKnownSubmissionRowId === 0) {
+      lastKnownSubmissionRowId = latestRowId;
+      if (latestSubmittedAt) lastKnownSubmissionTime = latestSubmittedAt;
+      if (localSubmissions.length === 0 && latestRowId > 0) {
+        await refreshSubmissionsNow(true);
+        return localSubmissions.length > 0;
+      }
       return false;
     }
 
-    if (latest.submittedAt !== lastKnownSubmissionTime) {
-      lastKnownSubmissionTime = latest.submittedAt;
+    if (latestRowId > lastKnownSubmissionRowId) {
+      const newRows = await tursoQuery<any>(
+        `SELECT rowid AS _rowid, * FROM ${SUBMISSIONS_TABLE} WHERE rowid > ? AND id NOT LIKE 'draft_%' ORDER BY rowid ASC`,
+        [lastKnownSubmissionRowId]
+      );
+      if (Array.isArray(newRows) && newRows.length > 0) {
+        const map = new Map<string, ExamSubmission>();
+        localSubmissions.forEach((s) => map.set(s.id, s));
+        let maxRow = lastKnownSubmissionRowId;
+        let maxSubTime = lastKnownSubmissionTime;
+        newRows.forEach((r) => {
+          const rId = Number(r._rowid || 0);
+          if (rId > maxRow) maxRow = rId;
+          const norm = normalizeSubmission(r);
+          map.set(norm.id, norm);
+          if (norm.submittedAt && norm.submittedAt > maxSubTime) {
+            maxSubTime = norm.submittedAt;
+          }
+        });
+        lastKnownSubmissionRowId = maxRow;
+        lastKnownSubmissionTime = maxSubTime;
+        localSubmissions = sortBySubmittedAt(Array.from(map.values()));
+        notifySubmissions();
+        return true;
+      }
+      lastKnownSubmissionRowId = latestRowId;
+      if (latestSubmittedAt) lastKnownSubmissionTime = latestSubmittedAt;
+      return false;
+    }
+
+    if (latestSubmittedAt && lastKnownSubmissionTime && latestSubmittedAt !== lastKnownSubmissionTime) {
+      lastKnownSubmissionTime = latestSubmittedAt;
       await refreshSubmissionsNow(true);
       return true;
     }
-  } catch {}
+  } catch {} finally {
+    isCheckingSubmissions = false;
+  }
   return false;
 }
 
@@ -2913,11 +2960,22 @@ export async function refreshSubmissionsNow(force = false): Promise<ExamSubmissi
   }
 
   try {
-    const rows = await tursoQuery(
-      `SELECT * FROM ${SUBMISSIONS_TABLE} WHERE id NOT LIKE 'draft_%' ORDER BY submittedAt DESC`
+    const rows = await tursoQuery<any>(
+      `SELECT rowid AS _rowid, * FROM ${SUBMISSIONS_TABLE} WHERE id NOT LIKE 'draft_%' ORDER BY submittedAt DESC`
     );
     if (Array.isArray(rows)) {
-      const remoteSubs = rows.map(normalizeSubmission);
+      let maxRow = lastKnownSubmissionRowId;
+      let maxTime = lastKnownSubmissionTime;
+      const remoteSubs = rows.map((r) => {
+        const rId = Number(r._rowid || 0);
+        if (rId > maxRow) maxRow = rId;
+        const norm = normalizeSubmission(r);
+        if (norm.submittedAt && norm.submittedAt > maxTime) maxTime = norm.submittedAt;
+        return norm;
+      });
+      lastKnownSubmissionRowId = maxRow;
+      lastKnownSubmissionTime = maxTime;
+
       const map = new Map<string, ExamSubmission>();
       remoteSubs.forEach((s) => map.set(s.id, s));
       localSubmissions.forEach((s) => {
@@ -4565,25 +4623,32 @@ export async function submitExamBatch(data: ExamSubmission | Omit<ExamSubmission
         {
           sql: `DELETE FROM "${SUBMISSIONS_TABLE}" WHERE id = ?`,
           args: [draftId],
-        }
+        },
+        {
+          sql: `INSERT INTO "${AUDIT_LOGS_TABLE}" (id, action, actor, details, createdAt) VALUES (?, ?, ?, ?, datetime('now'))`,
+          args: [
+            `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            'SUBMIT_EXAM',
+            newSubmission.studentName || newSubmission.studentId,
+            `Nộp bài: ${newSubmission.examTitle} (${newSubmission.score}/1000đ)`,
+          ],
+        },
       ];
 
       await tursoBatch(statements);
       console.log('[Turso] Đã lưu bài nộp lên Turso thành công:', newSubmission.id);
-
-      // Ghi log audit ngầm (fire-and-forget, không chặn luồng)
-      tursoExecute(
-        `INSERT INTO "${AUDIT_LOGS_TABLE}" (id, action, actor, details, createdAt) VALUES (?, ?, ?, ?, datetime('now'))`,
-        [
-          `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          'SUBMIT_EXAM',
-          newSubmission.studentName || newSubmission.studentId,
-          `Nộp bài: ${newSubmission.examTitle} (${newSubmission.score}/1000đ)`
-        ]
-      ).catch(() => {});
     } catch (tursoErr) {
       console.warn('[Turso] Lỗi lưu bài thi lên Turso:', tursoErr);
       throw tursoErr;
+    }
+  } else if (typeof window !== 'undefined' && window.location?.origin) {
+    const res = await fetch('/api/submit-exam', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ submission: newSubmission, isDraft: false }),
+    });
+    if (!res.ok) {
+      throw new Error('Không thể nộp bài qua máy chủ.');
     }
   }
 
@@ -5053,56 +5118,7 @@ export async function authenticateAndClaimSession(
     return null;
   };
 
-  // 1. Ưu tiên xác thực 1 bước qua API route /api/session (1 indexed row read + cấp session tức thì)
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    try {
-      const res = await fetch('/api/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'login',
-          username: cleanUsername,
-          password: cleanPassword,
-          deviceInfo,
-        }),
-        signal:
-          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-            ? AbortSignal.timeout(12000)
-            : undefined,
-      });
-
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.success && json.userData && json.role && json.sessionId) {
-        const normalizedUser =
-          json.role === 'student'
-            ? normalizeStudent(json.userData)
-            : normalizeUser(json.userData);
-        broadcastSessionClaimed(normalizedUser.id, String(json.sessionId));
-        return {
-          success: true,
-          role: json.role,
-          userData: normalizedUser,
-          sessionId: String(json.sessionId),
-        };
-      }
-
-      if (json?.errorCode === 'suspended') {
-        return { success: false, errorCode: 'suspended' };
-      }
-      if (json?.errorCode === 'invalid_credentials' || json?.errorCode === 'not_found') {
-        // Kiểm tra thêm bản cục bộ phòng trường hợp tài khoản vừa tạo offline
-        const localHit = tryLocalLookup();
-        if (localHit) {
-          if (localHit.suspended) return { success: false, errorCode: 'suspended' };
-          const sessionId = await claimUserSession(localHit.userData.id, localHit.role);
-          return { success: true, role: localHit.role, userData: localHit.userData, sessionId };
-        }
-        return { success: false, errorCode: json.errorCode };
-      }
-    } catch {}
-  }
-
-  // 2. Fallback: Truy vấn trực tiếp Turso chỉ đúng 1 dòng theo username/studentCode (không tải cả bảng)
+  // 1. Ưu tiên xác thực trực tiếp qua Turso bằng Index (0 Vercel CDN Request & 0 Vercel CPU)
   if (isDbActive()) {
     try {
       const isRootAdmin =
@@ -5153,6 +5169,55 @@ export async function authenticateAndClaimSession(
         const sessionId = await claimUserSession(s.id, 'student');
         return { success: true, role: 'student', userData: s, sessionId };
       }
+      return { success: false, errorCode: 'invalid_credentials' };
+    } catch {}
+  }
+
+  // 2. Fallback qua API route /api/session chỉ khi không có cấu hình Turso trực tiếp trên client
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    try {
+      const res = await fetch('/api/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'login',
+          username: cleanUsername,
+          password: cleanPassword,
+          deviceInfo,
+        }),
+        signal:
+          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(12000)
+            : undefined,
+      });
+
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json.userData && json.role && json.sessionId) {
+        const normalizedUser =
+          json.role === 'student'
+            ? normalizeStudent(json.userData)
+            : normalizeUser(json.userData);
+        broadcastSessionClaimed(normalizedUser.id, String(json.sessionId));
+        return {
+          success: true,
+          role: json.role,
+          userData: normalizedUser,
+          sessionId: String(json.sessionId),
+        };
+      }
+
+      if (json?.errorCode === 'suspended') {
+        return { success: false, errorCode: 'suspended' };
+      }
+      if (json?.errorCode === 'invalid_credentials' || json?.errorCode === 'not_found') {
+        const localHit = tryLocalLookup();
+        if (localHit) {
+          if (localHit.suspended) return { success: false, errorCode: 'suspended' };
+          const sessionId = await claimUserSession(localHit.userData.id, localHit.role);
+          return { success: true, role: localHit.role, userData: localHit.userData, sessionId };
+        }
+        return { success: false, errorCode: json.errorCode };
+      }
     } catch {}
   }
 
@@ -5178,7 +5243,60 @@ export async function claimUserSession(userId: string, role: string): Promise<st
   const deviceInfo = getClientDeviceLabel();
   let sessionId = '';
 
-  if (typeof window !== 'undefined' && window.location?.origin) {
+  // Ưu tiên ghi trực tiếp Turso khi có cấu hình (0 Vercel CDN Request)
+  if (isDbActive() && cleanUserId) {
+    sessionId = generateClientSessionId();
+    const nowIso = new Date().toISOString();
+    try {
+      void cleanupExpiredUserSessions(false, cleanUserId);
+      await tursoExecute(
+        `INSERT INTO "${USER_SESSIONS_TABLE}" (userId, role, sessionId, deviceInfo, updatedAt)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(userId) DO UPDATE SET
+           role = excluded.role,
+           sessionId = excluded.sessionId,
+           deviceInfo = excluded.deviceInfo,
+           updatedAt = excluded.updatedAt`,
+        [cleanUserId, cleanRole, sessionId, deviceInfo, nowIso]
+      );
+      broadcastSessionClaimed(cleanUserId, sessionId);
+      return sessionId;
+    } catch (err: any) {
+      const msg = String(err?.message || err || '').toLowerCase();
+      if (msg.includes('no such table')) {
+        try {
+          await tursoExecute(`
+            CREATE TABLE IF NOT EXISTS "${USER_SESSIONS_TABLE}" (
+              userId TEXT PRIMARY KEY,
+              role TEXT NOT NULL,
+              sessionId TEXT NOT NULL,
+              deviceInfo TEXT,
+              updatedAt TEXT DEFAULT (datetime('now'))
+            )
+          `);
+          await tursoExecute(
+            `CREATE INDEX IF NOT EXISTS idx_user_sessions_updatedAt ON "${USER_SESSIONS_TABLE}"(updatedAt)`
+          ).catch(() => {});
+          await tursoExecute(
+            `INSERT INTO "${USER_SESSIONS_TABLE}" (userId, role, sessionId, deviceInfo, updatedAt)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(userId) DO UPDATE SET
+               role = excluded.role,
+               sessionId = excluded.sessionId,
+               deviceInfo = excluded.deviceInfo,
+               updatedAt = excluded.updatedAt`,
+            [cleanUserId, cleanRole, sessionId, deviceInfo, nowIso]
+          );
+          broadcastSessionClaimed(cleanUserId, sessionId);
+          return sessionId;
+        } catch {}
+      }
+      sessionId = '';
+    }
+  }
+
+  // Fallback qua /api/session nếu chưa cấu hình Turso trực tiếp
+  if (!sessionId && typeof window !== 'undefined' && window.location?.origin) {
     try {
       const res = await fetch('/api/session', {
         method: 'POST',
@@ -5203,53 +5321,8 @@ export async function claimUserSession(userId: string, role: string): Promise<st
     } catch {}
   }
 
-  // Fallback truy vấn trực tiếp Turso nếu chưa chạy qua API route
   if (!sessionId) {
     sessionId = generateClientSessionId();
-    if (isDbActive() && cleanUserId) {
-      const nowIso = new Date().toISOString();
-      try {
-        void cleanupExpiredUserSessions(false, cleanUserId);
-        await tursoExecute(
-          `INSERT INTO "${USER_SESSIONS_TABLE}" (userId, role, sessionId, deviceInfo, updatedAt)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(userId) DO UPDATE SET
-             role = excluded.role,
-             sessionId = excluded.sessionId,
-             deviceInfo = excluded.deviceInfo,
-             updatedAt = excluded.updatedAt`,
-          [cleanUserId, cleanRole, sessionId, deviceInfo, nowIso]
-        );
-      } catch (err: any) {
-        const msg = String(err?.message || err || '').toLowerCase();
-        if (msg.includes('no such table')) {
-          try {
-            await tursoExecute(`
-              CREATE TABLE IF NOT EXISTS "${USER_SESSIONS_TABLE}" (
-                userId TEXT PRIMARY KEY,
-                role TEXT NOT NULL,
-                sessionId TEXT NOT NULL,
-                deviceInfo TEXT,
-                updatedAt TEXT DEFAULT (datetime('now'))
-              )
-            `);
-            await tursoExecute(
-              `CREATE INDEX IF NOT EXISTS idx_user_sessions_updatedAt ON "${USER_SESSIONS_TABLE}"(updatedAt)`
-            ).catch(() => {});
-            await tursoExecute(
-              `INSERT INTO "${USER_SESSIONS_TABLE}" (userId, role, sessionId, deviceInfo, updatedAt)
-               VALUES (?, ?, ?, ?, ?)
-               ON CONFLICT(userId) DO UPDATE SET
-                 role = excluded.role,
-                 sessionId = excluded.sessionId,
-                 deviceInfo = excluded.deviceInfo,
-                 updatedAt = excluded.updatedAt`,
-              [cleanUserId, cleanRole, sessionId, deviceInfo, nowIso]
-            );
-          } catch {}
-        }
-      }
-    }
   }
 
   if (cleanUserId && sessionId) {
@@ -5268,6 +5341,41 @@ export async function verifyUserSession(
   const cleanUserId = String(userId || '').trim();
   const cleanSessionId = String(sessionId || '').trim();
   if (!cleanUserId || !cleanSessionId) return { valid: true };
+
+  // Ưu tiên truy vấn trực tiếp Turso bằng Primary Key (0 Vercel CDN Request & 0 Vercel CPU)
+  if (isDbActive()) {
+    try {
+      const rows = await tursoQuery<{ sessionId: string; deviceInfo?: string; updatedAt?: string }>(
+        `SELECT sessionId, deviceInfo, updatedAt FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? LIMIT 1`,
+        [cleanUserId]
+      );
+      if (!Array.isArray(rows) || rows.length === 0) {
+        cleanupExpiredUserSessions(false).catch(() => {});
+        return { valid: true };
+      }
+      const active = rows[0];
+      const activeSessionId = String(active.sessionId || '');
+
+      if (isClientSessionExpired(active.updatedAt)) {
+        await tursoExecute(
+          `DELETE FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? AND sessionId = ?`,
+          [cleanUserId, activeSessionId]
+        ).catch(() => {});
+        cleanupExpiredUserSessions(false, cleanUserId).catch(() => {});
+        return {
+          valid: false,
+          expired: true,
+          deviceInfo: active.deviceInfo,
+        };
+      }
+
+      cleanupExpiredUserSessions(false, cleanUserId).catch(() => {});
+      return {
+        valid: activeSessionId === cleanSessionId,
+        deviceInfo: active.deviceInfo,
+      };
+    } catch {}
+  }
 
   if (typeof window !== 'undefined' && window.location?.origin) {
     try {
@@ -5294,41 +5402,7 @@ export async function verifyUserSession(
     } catch {}
   }
 
-  if (!isDbActive()) return { valid: true };
-
-  try {
-    const rows = await tursoQuery<{ sessionId: string; deviceInfo?: string; updatedAt?: string }>(
-      `SELECT sessionId, deviceInfo, updatedAt FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? LIMIT 1`,
-      [cleanUserId]
-    );
-    if (!Array.isArray(rows) || rows.length === 0) {
-      cleanupExpiredUserSessions(false).catch(() => {});
-      return { valid: true };
-    }
-    const active = rows[0];
-    const activeSessionId = String(active.sessionId || '');
-
-    if (isClientSessionExpired(active.updatedAt)) {
-      await tursoExecute(
-        `DELETE FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? AND sessionId = ?`,
-        [cleanUserId, activeSessionId]
-      ).catch(() => {});
-      cleanupExpiredUserSessions(false, cleanUserId).catch(() => {});
-      return {
-        valid: false,
-        expired: true,
-        deviceInfo: active.deviceInfo,
-      };
-    }
-
-    cleanupExpiredUserSessions(false, cleanUserId).catch(() => {});
-    return {
-      valid: activeSessionId === cleanSessionId,
-      deviceInfo: active.deviceInfo,
-    };
-  } catch {
-    return { valid: true };
-  }
+  return { valid: true };
 }
 
 /**
@@ -5338,6 +5412,16 @@ export async function releaseUserSession(userId: string, sessionId: string): Pro
   const cleanUserId = String(userId || '').trim();
   const cleanSessionId = String(sessionId || '').trim();
   if (!cleanUserId || !cleanSessionId) return;
+
+  if (isDbActive()) {
+    try {
+      await tursoExecute(
+        `DELETE FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? AND sessionId = ?`,
+        [cleanUserId, cleanSessionId]
+      );
+      return;
+    } catch {}
+  }
 
   if (typeof window !== 'undefined' && window.location?.origin) {
     try {
@@ -5350,16 +5434,6 @@ export async function releaseUserSession(userId: string, sessionId: string): Pro
           sessionId: cleanSessionId,
         }),
       });
-      return;
-    } catch {}
-  }
-
-  if (isDbActive()) {
-    try {
-      await tursoExecute(
-        `DELETE FROM "${USER_SESSIONS_TABLE}" WHERE userId = ? AND sessionId = ?`,
-        [cleanUserId, cleanSessionId]
-      );
     } catch {}
   }
 }
@@ -5388,7 +5462,7 @@ export function subscribeSessionKick(
   const runVerify = async (force = false) => {
     if (kicked) return;
     const now = Date.now();
-    if (!force && now - lastVerifyAt < 3000) return;
+    if (!force && now - lastVerifyAt < 4000) return;
     lastVerifyAt = now;
     const res = await verifyUserSession(cleanUserId, cleanSessionId);
     if (!res.valid) {
@@ -5432,11 +5506,11 @@ export function subscribeSessionKick(
     document.addEventListener('visibilitychange', handleFocusOrVisible);
   }
 
-  // Kiểm tra nhẹ mỗi 8 giây khi tab đang mở (chỉ đọc 0-1 Row Read theo Primary Key nhờ server RAM cache)
+  // Kiểm tra nhẹ mỗi 15 giây khi tab đang mở + tức thì khi chuyển tab/focus
   const intervalId = setInterval(() => {
     if (typeof document !== 'undefined' && document.hidden) return;
     runVerify(false);
-  }, 8000);
+  }, 15000);
 
   return () => {
     clearInterval(intervalId);

@@ -85,7 +85,8 @@ import {
   INITIAL_ADMIN_PASSWORD,
   refreshAllDataFromSupabase,
   onMissingQuestionsColumn,
-  syncAllExamQuestionsToSupabase
+  syncAllExamQuestionsToSupabase,
+  checkForNewSubmissions
 } from '../services/dbService.ts';
 import {
   sortClassesAlphabetically,
@@ -267,6 +268,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       showToast(`⚠️ Lỗi máy chủ Turso (${err.table || 'SQL'}): ${err.error || err.message}`, 'error');
     });
     return () => unsub();
+  }, []);
+
+  // Tự động đồng bộ bài nộp mới siêu nhẹ theo delta rowid (0 Vercel CDN Request)
+  React.useEffect(() => {
+    let active = true;
+    const syncSubs = () => {
+      if (!active || (typeof document !== 'undefined' && document.hidden)) return;
+      checkForNewSubmissions().catch(() => {});
+    };
+    const intervalId = window.setInterval(syncSubs, 6000);
+    const onVisible = () => {
+      if (typeof document === 'undefined' || !document.hidden) syncSubs();
+    };
+    window.addEventListener('focus', onVisible);
+    window.addEventListener('online', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onVisible);
+      window.removeEventListener('online', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   const showToast = (text: string, type: 'success' | 'error' | 'warning' = 'success') => {

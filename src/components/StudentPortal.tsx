@@ -32,7 +32,7 @@ import {
   FileQuestion,
   Maximize
 } from 'lucide-react';
-import { addExamSubmission, getExamWithQuestions, syncSingleExamVersion, checkForExamUpdates } from '../services/dbService.ts';
+import { addExamSubmission, getExamWithQuestions, syncSingleExamVersion } from '../services/dbService.ts';
 import { 
   isExamVisibleToGrade, 
   getClassGradeNumber, 
@@ -137,7 +137,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     takingExam?.requiredPassCount,
   ]);
 
-  // Kiểm tra phiên bản đề thi mỗi 2 giây & khi quay lại tab/có mạng trong lúc học sinh đang mở bài thi
+  // Kiểm tra phiên bản đề thi đang làm mỗi 5 giây (1 PK row read trực tiếp Turso, 0 Vercel CDN Request) & tức thì khi quay lại tab/có mạng
   useEffect(() => {
     const activeExamId = takingExam?.id;
     if (!activeExamId) return;
@@ -150,10 +150,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       if (!active || isSyncing || (typeof document !== 'undefined' && document.hidden)) return;
       isSyncing = true;
       try {
-        const [freshExam] = await Promise.all([
-          syncSingleExamVersion(activeExamId, currentUpdatedAt),
-          checkForExamUpdates(),
-        ]);
+        const freshExam = await syncSingleExamVersion(activeExamId, currentUpdatedAt);
         if (!active) return;
         if (freshExam && freshExam.questions && freshExam.questions.length > 0) {
           setTakingExam(freshExam);
@@ -164,7 +161,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       }
     };
 
-    const intervalId = window.setInterval(syncActiveExam, 2000);
+    const intervalId = window.setInterval(syncActiveExam, 5000);
     const handleVisibilityOrFocus = () => {
       if (typeof document === 'undefined' || !document.hidden) {
         syncActiveExam();

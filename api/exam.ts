@@ -38,8 +38,8 @@ const deletedExamLog: Array<{ id: string; deletedAt: string }> = [];
 let deltaCache: DeltaCacheEntry | null = null;
 
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 phút
-const DELTA_CACHE_TTL_MS = 1500; // 1.5 giây gộp request đồng thời mà vẫn đồng bộ tức thì
-const VERSION_CACHE_TTL_MS = 1000; // 1 giây kiểm tra phiên bản 1 đề thi
+const DELTA_CACHE_TTL_MS = 3000; // 3 giây gộp request đồng thời giữa các máy
+const VERSION_CACHE_TTL_MS = 3000; // 3 giây kiểm tra phiên bản 1 đề thi
 
 const parseJson = (val: any, fallback: any = []) => {
   if (!val) return fallback;
@@ -173,7 +173,10 @@ export default async function handler(req: any, res: any) {
         if (body.examData.updatedAt) {
           versionCache.set(body.examId, { updatedAt: body.examData.updatedAt, checkedAt: now });
         }
+      } else if (body.updatedAt) {
+        versionCache.set(body.examId, { updatedAt: String(body.updatedAt), checkedAt: Date.now() });
       }
+      res.setHeader('Cache-Control', 'no-store');
       return res.status(200).json({ success: true, message: `Đã làm mới cache đề thi ${body.examId}` });
     }
     if (body?.action === 'delete' && body?.examId) {
@@ -211,7 +214,7 @@ export default async function handler(req: any, res: any) {
       : [];
 
     if (!forceBypass && deltaCache && deltaCache.since === since && now - deltaCache.checkedAt < DELTA_CACHE_TTL_MS) {
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'public, s-maxage=3, stale-while-revalidate=2');
       return res.status(200).json({
         success: true,
         exams: deltaCache.exams,
@@ -246,7 +249,10 @@ export default async function handler(req: any, res: any) {
         exams: updatedExams,
       };
 
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader(
+        'Cache-Control',
+        forceBypass ? 'no-store' : 'public, s-maxage=3, stale-while-revalidate=2'
+      );
       return res.status(200).json({
         success: true,
         exams: updatedExams,
@@ -276,7 +282,7 @@ export default async function handler(req: any, res: any) {
   if (mode === 'version') {
     const vCached = versionCache.get(examId);
     if (!forceBypass && vCached && now - vCached.checkedAt < VERSION_CACHE_TTL_MS) {
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'public, s-maxage=3, stale-while-revalidate=2');
       return res.status(200).json({
         success: true,
         id: examId,
@@ -303,7 +309,10 @@ export default async function handler(req: any, res: any) {
         serverExamCache.delete(examId);
       }
       versionCache.set(examId, { updatedAt, checkedAt: now });
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader(
+        'Cache-Control',
+        forceBypass ? 'no-store' : 'public, s-maxage=3, stale-while-revalidate=2'
+      );
       return res.status(200).json({
         success: true,
         id: examId,
@@ -327,7 +336,12 @@ export default async function handler(req: any, res: any) {
       return res.status(304).end();
     }
 
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader(
+      'Cache-Control',
+      minVersion
+        ? 'public, max-age=60, s-maxage=86400, stale-while-revalidate=300'
+        : 'no-store, no-cache, must-revalidate'
+    );
     res.setHeader('ETag', cached.etag);
     res.setHeader('X-Cache', 'HIT-SERVER-MEMORY');
     return res.status(200).json({
@@ -485,7 +499,12 @@ export default async function handler(req: any, res: any) {
     });
     versionCache.set(examId, { updatedAt: examData.updatedAt, checkedAt: now });
 
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader(
+      'Cache-Control',
+      !forceBypass && minVersion && examData.updatedAt >= minVersion
+        ? 'public, max-age=60, s-maxage=86400, stale-while-revalidate=300'
+        : 'no-store, no-cache, must-revalidate'
+    );
     res.setHeader('ETag', etag);
     res.setHeader('X-Cache', 'MISS-SAVED-TO-MEMORY');
     return res.status(200).json({

@@ -251,31 +251,51 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   const [isRefreshingSubs, setIsRefreshingSubs] = useState(false);
   const [lastSubRefreshTime, setLastSubRefreshTime] = useState<string>('Vừa xong');
 
-  // Tự động làm mới và kiểm tra bài nộp mới siêu nhẹ (chỉ tốn đúng 1 Row Read) mỗi 20s khi giáo viên theo dõi
+  // Đồng bộ bài nộp mới theo delta rowid siêu nhẹ (chỉ tải bài mới, 0 Vercel CDN Request) mỗi 4s & khi focus/online
   useEffect(() => {
-    if (activeTab !== 'classes' && activeTab !== 'grading') return;
+    let active = true;
+    let lastSubToastAt = 0;
 
     refreshSubmissionsNow()
       .then(() => {
-        setLastSubRefreshTime(new Date().toLocaleTimeString('vi-VN'));
+        if (active) setLastSubRefreshTime(new Date().toLocaleTimeString('vi-VN'));
       })
       .catch(() => {});
 
-    // Bộ đếm kiểm tra bài nộp mới (chỉ 1 row read duy nhất mỗi chu kỳ)
-    const intervalTimer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+    const syncNewSubmissions = () => {
+      if (!active || (typeof document !== 'undefined' && document.hidden)) return;
       checkForNewSubmissions()
         .then((hasNew) => {
-          if (hasNew) {
-            setLastSubRefreshTime(new Date().toLocaleTimeString('vi-VN'));
+          if (!active || !hasNew) return;
+          setLastSubRefreshTime(new Date().toLocaleTimeString('vi-VN'));
+          const now = Date.now();
+          if (now - lastSubToastAt > 5000) {
+            lastSubToastAt = now;
             showToast('Hệ thống vừa cập nhật kết quả bài nộp mới của học sinh!', 'success');
           }
         })
         .catch(() => {});
-    }, 20000);
+    };
 
-    return () => clearInterval(intervalTimer);
-  }, [activeTab]);
+    const intervalTimer = setInterval(syncNewSubmissions, 4000);
+    const handleVisibleOrOnline = () => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        syncNewSubmissions();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibleOrOnline);
+    window.addEventListener('online', handleVisibleOrOnline);
+    document.addEventListener('visibilitychange', handleVisibleOrOnline);
+
+    return () => {
+      active = false;
+      clearInterval(intervalTimer);
+      window.removeEventListener('focus', handleVisibleOrOnline);
+      window.removeEventListener('online', handleVisibleOrOnline);
+      document.removeEventListener('visibilitychange', handleVisibleOrOnline);
+    };
+  }, []);
 
   // Pagination states (10 items per page)
   const [studentsPage, setStudentsPage] = useState<number>(1);
